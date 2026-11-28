@@ -111,6 +111,7 @@ int32_t *spt35_tram_im_ptr(spt35_core *c);
 int  spt35_mem_read(spt35_core *c, uint32_t addr, uint8_t *dst, size_t len);
 int  spt35_mem_write(spt35_core *c, uint32_t addr, const uint8_t *src, size_t len);
 int  spt35_disasm_at(spt35_core *c, uint32_t addr, char *buf, size_t len);
+int  spt35_disasm_pspt_at(spt35_core *c, uint32_t addr, int symbolize, char *buf, size_t len);
 void spt35_get_stats(const spt35_core *c, spt35_stats *out);
 
 /* CP4Q_FMTB / CP16_FMTB (pack=19/24/25) sideband block-exponent accessors. */

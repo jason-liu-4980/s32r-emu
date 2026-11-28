@@ -20,7 +20,14 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from s32r import Spt35Stop, Spt35Vm, assemble_pspt  # noqa: E402
+from s32r import (  # noqa: E402
+    Spt35Stop,
+    Spt35Vm,
+    assemble_pspt,
+    disasm_pspt,
+    disasm_pspt_insn,
+    format_spt_addr,
+)
 
 
 class TestSpt35Vm(unittest.TestCase):
@@ -396,6 +403,155 @@ class TestSpt35Vm(unittest.TestCase):
             self.assertEqual(vm.oram_re[0x2000 : 0x200A].tolist(), exp)
             # Ensure cells beyond the 10 packed outputs were not overwritten
             self.assertEqual(vm.oram_re[0x100A : 0x1020].tolist(), [0] * 22)
+
+    def test_pspt_disasm_all_opcodes_c_and_python_roundtrip(self):
+        """Verify 0-bit lossless round-trip and C11-vs-Python identity across all SPT 3.5 opcodes."""
+        src = """
+            /* Control & scalar ALU */
+            set #0x123456789ABC, WR_1
+            set WR_1, OR_2_3_4
+            set.ind WR_10
+            get OR_2_3_4, WR_5
+            get.ind WR_11
+            add .noshift .mod24 WR_1, #0x55, WR_2
+            add .shift .mod16 WR_1, WR_2, WR_3
+            sub .noshift .mod24 WR_3, #1, WR_4
+            sub .shift .mod8 WR_3, WR_4, WR_5
+            cmp WR_1, #0x100, WR_6
+            cmp WR_1, WR_2, WR_7
+            sel .re WR_6, WR_1, WR_2, WR_3, WR_8
+            sel .im WR_6, WR_1, WR_2, WR_3, WR_9
+            sel .bit2 WR_6, WR_1, WR_3, WR_10
+            sel .bit0 WR_6, WR_1, WR_2, WR_3, WR_11
+            loop #8
+            loop.reg WR_12
+            next
+            repeat 4, 8, 16, 32, 64
+            evt.cpu .low 2
+            evt.int .high 5
+            wait.cpu 3
+            wait.ext 8
+            sync
+            sync.pdma 1
+            sync.thread 2
+            sync.dsp
+            watchdog .l0 .start .ev0 0xb71b00
+            watchdog .pos .stop .rcs 0x1234
+            thread 2
+            dsp #0x123456789A
+            dsp .block, 0x3, 0x11223344, 0x55667788, 0x99aabbcc
+            jump .bit2, WR_6, target_a
+            jump target_b
+        target_a:
+            /* FFT & windowing */
+            rdx4 .cmplx .no_win .caddr .qext .noovs .round0 .shift8, 512, OR_0_0_0, OR_1_0_0, 1, 1, TR_0_0_0, .mod0, 1
+            rdx4 .cmplx .real_win_real_tram .const .fft16 .noqext .ovs4 .round2 .nosft .adptv .23down .bits_24_29, 256, OR_1_0_0, OR_2_0_0, 2, 1, TR_1_8_0, .mod16, 4, WR_45
+            rdx4.ind .real .cmplx_win .immed .qext .noovs .round1 .shift2, 64, WR_15, 1, 1, 0x1234, 0x5678
+            irdx4 .cmplx .no_win .caddr .qext .noovs .round3 .nosft, 128, OR_2_0_0, OR_3_0_0, 1, 1, TR_0_16_0, .mod0, 1
+            rdx2 .cmplx .opsplit .qext .noovs .round4 .nosft .adptv .23down .bits_6_11, 512, OR_1_0_0, OR_0_0_0, 1, 1, TR_0_0_0, WR_44
+            irdx2.ind .cmplx .noqext .ovs2 .round1 .shift1, 64, WR_16, 1, 1, TR_0_0_0
+            win .cmplx .real_win_real_tram .caddr .nosft, 512, OR_0_0_0, OR_1_0_0, 8, 1, TR_0_0_0, .mod0, 1
+            win .cmplx .cmplx_win .immed .shift4, 64, OR_0_0_0, OR_1_0_0, 1, 1, 0x2000, 0x4000
+            win.ind .real .real_win_im_tram .const .shift_wr .nosft .bits_12_17, 32, WR_17, 1, 1, WR_2, .mod8, 2, WR_18
+            /* COPY variants */
+            copy.simple 64, OR_0_0_0, OR_1_0_0, 1, 1
+            copy.partial_r2i .keep_orig, 64, OR_0_0_0, OR_1_0_0, 1, 1
+            copy.partial_i2r .reset_values, 64, OR_0_0_0, OR_1_0_0, 1, 1
+            copy.trans 4096, OR_1_0_0, OR_0_0_0, 1, 1, 8, 8
+            copy.threshold_lt .cmplx .abs_abs_proc .rst_wr, 1024, OR_1_0_0, OR_2_0_0, 1, 1, WR_42
+            copy.threshold_gt_step .rst_wr, 1024, OR_1_0_0, OR_2_0_0, 1, 1, WR_42, 0x100
+            copy.scat_gath .mask, 24, OR_0_0_0, OR_4_0_0, 0, 0, TR_0_0_0, 0x55aa
+            copy.clear 4096, OR_7_0_0, 1, 0xffff
+            copy.clear 4096, OR_0_0_0, OR_7_0_0, 1, 0xffff
+            copy.clear 256, OR_0_0_0, OR_7_0_0, 2, 1, 0x00ff
+            /* VMT variants */
+            vmt.sq1 .cmplx .in_48 .op_on, 256, OR_0_0_0, OR_1_0_0, 1, 1
+            vmt.no_sq2s2 .cmplx .rst_sum .in_48 .op_off .mag_sq2s1 .sum_sq2s3, 128, OR_1_0_0, OR_2_0_0, 1, 1, WR_37
+            vmt.shift_sq2s2.ind .cmplx .no_rst .in_48 .op_off .no_sq2s1 WR_46 .no_sq2s3, 128, WR_20, 1, 1
+            vmt.wr_off_sq2s2 .real .rst_sum .in_24real .op_off .abs_sq2s1 WR_36 .no_sq2s3, 512, OR_0_0_0, OR_1_0_0, 4, 1, WR_1
+            vmt.imm_off_sq2s2 .cmplx .no_rst .in_48 .op_off .conj_sq2s1 #0x123 #0x456 .no_sq2s3, 32, OR_0_0_0, OR_1_0_0, 1, 1
+            vmt.vec_sq2s2 .real .rst_sum .in_24real .op_off .no_sq2s1 TR_0_0_0 .no_sq2s3, 64, OR_0_0_0, OR_1_0_0, 1, 1
+            vmt.vec_shift_sq2s2 .cmplx .no_rst .in_48 .op_off .no_sq2s1 TR_0_0_0 .no_sq2s3, 16, OR_0_0_0, OR_1_0_0, 1, 1
+            vmt.atan2_sq2s2 .cmplx .no_rst .in_48 .op_off .no_sq2s1 20 .no_sq2s3, 16, OR_2_0_0, OR_3_0_0, 1, 1
+            vmt.vec_sub_sq2s2 .cmplx .no_rst .in_48 .op_off .no_sq2s1 OR_5_0_0 .no_sq2s3, 16, OR_2_0_0, OR_3_0_0, 1, 1
+            /* SCP / FIR / HIST / MAXS / PDMA / SORT */
+            scp .cmplx .coef_cmplx .shift8 8, 64, OR_2_0_0, OR_3_0_0, 2, 4, TR_0_16_0
+            scp .real .coef_re .nosft 16, 64, OR_2_0_0, OR_3_0_0, 1, 1, TR_0_0_0
+            fir .real .real_win_real_tram .const_init .shift3 8, 1024, OR_1_0_0, OR_6_384_0, 1, 1, TR_1_448_0
+            hist .log2 .abs_mag_proc .read_store .64bins .no_pack_real .24bits, 128, OR_0_0_0, OR_1_0_0, 1, 1, 5
+            maxs.gm .maxsn_8 .log2 .no_preproc .in_48packed .preload, 64, OR_1_0_0, WR_10, 1, 1, OR_2_0_0
+            maxs.lmth .log2 .no_preproc .tag_in .cyc_ext .in_24real .ge_thld .bfld .16bits, 64, OR_1_0_0, OR_2_0_0, 1, 1, WR_30
+            pdma.ind .signext .CP4Q_FMTB .sysram2opram .sync, 512, 0x33c00000, WR_11, 0, 1, 0, 1
+            pdma .zeropad .16cmplx .opram2sysram .async, 32, 0x34000000, OR_4_0_0, 2, 4, 1, 8
+            sort .real .abs_abs_proc .ss16 .in_48packed .rank3 11, 512, OR_0_0_0, OR_1_0_0, 1, 1
+        target_b:
+            stop
+        """
+        base_va = 0x34380000
+        code, _ = assemble_pspt(src, base_va=base_va)
+        build_dir = Path(os.environ.get("S32R_BUILD", REPO_ROOT / "build"))
+        dis_bin = build_dir / "spt35dis"
+
+        # 1) Python disasm (both symbolized and raw hex, with comments & split_stops)
+        for symbolize in (True, False):
+            for comments in (False, True):
+                py_src = disasm_pspt(code, base_va=base_va, symbolize=symbolize, comments=comments, split_stops=True)
+                self.assertNotIn(".word128", py_src)
+                rt_code, _ = assemble_pspt(py_src, base_va=base_va)
+                self.assertEqual(rt_code, code, f"Python round-trip failed (sym={symbolize}, cmt={comments})")
+
+        # 2) C11 `spt35dis --pspt` exact character equality vs Python & 0-bit round-trip
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tf:
+            tf.write(code)
+            tmp = Path(tf.name)
+        out_pspt = tmp.with_suffix(".pspt")
+        try:
+            for extra_cli, kwargs in (
+                ([], {"symbolize": True, "comments": False, "header": True, "split_stops": False}),
+                (["--no-sym", "--comments", "--no-header", "--split-stop"], {"symbolize": False, "comments": True, "header": False, "split_stops": True}),
+            ):
+                res = subprocess.run(
+                    [str(dis_bin), "--pspt", *extra_cli, str(tmp), hex(base_va)],
+                    capture_output=True, text=True, check=True,
+                )
+                expected = disasm_pspt(code, base_va=base_va, **kwargs)
+                self.assertEqual(res.stdout, expected)
+                rt_c, _ = assemble_pspt(res.stdout, base_va=base_va)
+                self.assertEqual(rt_c, code)
+
+            # Verify `-o` file output on C11 CLI and Python module CLI
+            subprocess.run(
+                [str(dis_bin), "--pspt", "-o", str(out_pspt), str(tmp), hex(base_va)],
+                check=True,
+            )
+            self.assertEqual(assemble_pspt(out_pspt.read_text(), base_va=base_va)[0], code)
+
+            res_py_cli = subprocess.run(
+                [sys.executable, "-m", "s32r.spt35_disasm", "--comments", str(tmp), hex(base_va)],
+                env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")},
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(res_py_cli.stdout, disasm_pspt(code, base_va=base_va, comments=True))
+        finally:
+            tmp.unlink(missing_ok=True)
+            out_pspt.unlink(missing_ok=True)
+
+        # 3) Live VM `disasm_pspt_at` + strict `.word128` preservation for unknown/reserved bits
+        with Spt35Vm() as vm:
+            vm.load_code(code, base_va=base_va)
+            self.assertEqual(vm.disasm_pspt_at(base_va), "set #0x123456789abc, WR_1")
+            self.assertEqual(vm.disasm_pspt_at(base_va, symbolize=False), "set #0x123456789abc, 0x0001")
+
+        # Unknown opcode (0x3F) + `stop` with non-zero reserved bit -> lossless `.word128` round-trip
+        exotic = (
+            ((0x3F << 122) | 0xDEADBEEFCAFEBABE).to_bytes(16, "little")
+            + ((0x04 << 122) | (1 << 40)).to_bytes(16, "little")
+        )
+        exotic_src = disasm_pspt(exotic, base_va=0x1000)
+        self.assertEqual(exotic_src.count(".word128"), 2)
+        self.assertEqual(assemble_pspt(exotic_src, base_va=0x1000)[0], exotic)
+        self.assertEqual(disasm_pspt_insn(exotic[:16], 0x1000), ".word128 0xfc00000000000000, 0xdeadbeefcafebabe")
+        self.assertEqual(format_spt_addr(0x8000 + 3 * 0x1000 + 7 * 8 + 5), "OR_3_7_5")
 
 
 if __name__ == "__main__":

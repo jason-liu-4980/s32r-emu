@@ -7,6 +7,7 @@
 
 #include "spt35_priv.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -279,6 +280,24 @@ int spt35_disasm_at(spt35_core *c, uint32_t addr, char *buf, size_t len) {
     spt35_insn ins;
     spt35_decode_bytes(raw, &ins);
     return spt35_format_insn(addr, &ins, buf, len);
+}
+
+int spt35_disasm_pspt_at(spt35_core *c, uint32_t addr, int symbolize, char *buf, size_t len) {
+    if (!c || !buf || len == 0)
+        return -1;
+    uint8_t raw[16];
+    if (fetch_insn_bytes(c, addr, raw) != 0)
+        return -1;
+    spt35_insn ins;
+    spt35_decode_bytes(raw, &ins);
+    spt35_pspt_opts opts = { symbolize ? 1 : 0, NULL };
+    int unk = 0;
+    int rc = spt35_format_pspt(addr, &ins, &opts, buf, len, &unk);
+    if (unk) {
+        return snprintf(buf, len, ".word128 0x%016llx, 0x%016llx",
+                        (unsigned long long)ins.hi, (unsigned long long)ins.lo);
+    }
+    return rc;
 }
 
 void spt35_get_stats(const spt35_core *c, spt35_stats *out) {

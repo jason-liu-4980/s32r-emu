@@ -14,6 +14,7 @@ import numpy as np
 
 from .bus import S32rBus, S32rBusC, find_native_lib
 from .spt35_asm import assemble_pspt, assemble_pspt_file
+from .spt35_disasm import disasm_pspt, disasm_pspt_file, disasm_pspt_insn, format_spt_addr
 
 
 class Spt35Stop(IntEnum):
@@ -104,6 +105,8 @@ def _load_libspt35() -> ctypes.CDLL:
     lib.spt35_tram_im_ptr.restype = i32p
     lib.spt35_disasm_at.argtypes = [vp, u32, ctypes.c_char_p, ctypes.c_size_t]
     lib.spt35_disasm_at.restype = ctypes.c_int
+    lib.spt35_disasm_pspt_at.argtypes = [vp, u32, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+    lib.spt35_disasm_pspt_at.restype = ctypes.c_int
     lib.spt35_get_fmtb_exp.argtypes = [vp, u32]
     lib.spt35_get_fmtb_exp.restype = ctypes.c_uint8
     lib.spt35_get_fmtb_exps.argtypes = [vp, u32, ctypes.c_size_t, u32, u8p]
@@ -286,6 +289,13 @@ class Spt35Vm:
         rc = self._lib.spt35_disasm_at(self._core, addr, buf, len(buf))
         if rc < 0:
             raise RuntimeError(f"Failed to disassemble at 0x{addr:08x}")
+        return buf.value.decode("utf-8")
+
+    def disasm_pspt_at(self, addr: int, *, symbolize: bool = True) -> str:
+        buf = ctypes.create_string_buffer(512)
+        rc = self._lib.spt35_disasm_pspt_at(self._core, addr, 1 if symbolize else 0, buf, len(buf))
+        if rc < 0:
+            raise RuntimeError(f"Failed to disassemble .pspt at 0x{addr:08x}")
         return buf.value.decode("utf-8")
 
     def get_fmtb_exp(self, addr: int) -> int:

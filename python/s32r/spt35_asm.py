@@ -261,16 +261,22 @@ _COPY_TYPE_ENC = {
     "simple": 0, "simple_copy": 0,
     "threshold_ge": 1, "threshold_lt": 2,
     "trans": 3, "transpose": 3, "transpose_copy": 3,
-    "real_pack": 4, "imag_pack": 5, "unpack": 6,
-    "partial_real": 7, "partial_imag": 8, "partial_r2i": 9, "partial_i2r": 10,
-    "clear": 11, "shift": 12,
+    "real_pack": 4, "copy_real_pack": 4,
+    "imag_pack": 5, "copy_imag_pack": 5,
+    "unpack": 6, "copy_unpack": 6,
+    "partial_real": 7, "partial_copy_real": 7,
+    "partial_imag": 8, "partial_copy_imag": 8,
+    "partial_r2i": 9, "partial_copy_r2i": 9,
+    "partial_i2r": 10, "partial_copy_i2r": 10,
+    "clear": 11, "copy_clear": 11,
+    "shift": 12, "copy_shift": 12,
     "trans_fwd_8x8": 13, "transpose_fwd_x8": 13,
     "trans_bck_8x8": 14, "transpose_bck_x8": 14,
     "trans_fwd_8x4": 15, "transpose_fwd_x4": 15,
     "trans_bck_4x8": 16, "transpose_bck_x4": 16,
     "threshold_gt": 17, "threshold_ge_step": 18,
     "threshold_gt_step": 19, "threshold_lt_step": 20,
-    "scat_gath": 21,
+    "scat_gath": 21, "scat": 21,
 }
 _PDMA_PACK_ENC = {
     ".16cmplx": 0, ".24cmplx": 1, ".24real": 2, ".16real": 3,
@@ -279,17 +285,34 @@ _PDMA_PACK_ENC = {
     ".cp8d_fmta": 20, ".cp8d_fmtb": 21, ".cp8d_fmtc": 22,
     ".cp16_fmta": 23, ".cp16_fmtb": 24, ".cp16_fmtc": 25,
     ".cp16_fmtd": 26, ".cp32_fmtb": 27,
+    ".abs_8_untagged": 34, ".idx_8_untagged": 35, ".idx_sum8_untagged": 36,
+    ".abs_8_tagged": 37, ".idx_8_tagged": 38, ".idx_sum8_tagged": 39,
+    ".abs_16_untagged": 40, ".idx_16_untagged": 41, ".idx_sum16_untagged": 42,
+    ".abs_16_tagged": 43, ".idx_16_tagged": 44, ".idx_sum16_tagged": 45,
+    ".abs_24_untagged": 46, ".idx_24_untagged": 47, ".idx_sum24_untagged": 48,
+    ".abs_24_tagged": 49, ".idx_24_tagged": 50, ".idx_sum24_tagged": 51,
+    ".abs_32_untagged": 52, ".idx_32_untagged": 53, ".idx_sum32_untagged": 54,
+}
+_MCA_MOD_ENC = {
+    ".mod0": 0, ".mod2": 1, ".mod4": 2, ".mod8": 3, ".mod16": 4,
+    ".mod32": 5, ".mod64": 6, ".mod128": 7, ".mod256": 8, ".mod512": 9,
+}
+_FFT_REPEAT_ENC = {
+    ".no_repeat": 0, ".fft8": 1, ".fft16": 2, ".fft32": 3,
 }
 _ADPTV_OFST_ENC = {
     ".bits_0_5": 0, ".bits_6_11": 1, ".bits_12_17": 2, ".bits_18_23": 3,
     ".bits_24_29": 4, ".bits_30_35": 5, ".bits_36_41": 6, ".bits_42_47": 7,
 }
+_WDOG_TR_ENC = {".l0": 0, ".l1": 1, ".pos": 2, ".neg": 3}
+_WDOG_OP_ENC = {".start": 0, ".stop": 1, ".reset": 2, ".event": 3}
+_WDOG_EV_ENC = {".ev0": 0, ".ev1": 1, ".ev2": 2, ".ev3": 3, ".rcs": 4, ".rfs": 5}
 
 
-def _parse_head_and_args(stmt: str) -> tuple[str, list[str], list[str]]:
-    """Split an instruction into (base_mnemonic, dot_flags, positional_operands).
+def _parse_head_and_args_ex(stmt: str) -> tuple[str, list[str], list[str], list[str]]:
+    """Split an instruction into (base_mnemonic, dot_flags, head_operands, comma_operands).
 
-    SPT assembly mixes dot modifiers and the first operand without a comma,
+    SPT assembly mixes dot modifiers and leading operands before the first comma,
     e.g.:
       `rdx4 .cmplx .no_win .qext .round1 .nosft, 512, OR_0_0_0, ...`
       `add .noshift .mod24 WR_1, #(OR_0_0_0), WR_11`
@@ -297,7 +320,7 @@ def _parse_head_and_args(stmt: str) -> tuple[str, list[str], list[str]]:
     """
     parts = _split_args(stmt)
     if not parts:
-        return "", [], []
+        return "", [], [], []
 
     # Parse part 0 into mnemonic + dot flags + any embedded non-dot tokens
     # Tokenize while keeping parenthesized expressions intact
@@ -323,7 +346,7 @@ def _parse_head_and_args(stmt: str) -> tuple[str, list[str], list[str]]:
 
     raw_mn = toks[0]
     flags: list[str] = []
-    extra_ops: list[str] = []
+    head_ops: list[str] = []
     if "." in raw_mn:
         sub = raw_mn.split(".")
         mn = sub[0].lower()
@@ -337,23 +360,36 @@ def _parse_head_and_args(stmt: str) -> tuple[str, list[str], list[str]]:
         if t.startswith("."):
             flags.append(t.lower())
         else:
-            extra_ops.append(t)
+            head_ops.append(t)
 
     # Also extract any dot flags embedded in later comma-separated args (e.g. `.mod0` in rdx4)
-    args: list[str] = list(extra_ops)
+    comma_ops: list[str] = []
     for p in parts[1:]:
         if p.startswith(".") and " " not in p:
             flags.append(p.lower())
         else:
-            args.append(p)
-    return mn, flags, args
+            comma_ops.append(p)
+    return mn, flags, head_ops, comma_ops
+
+
+def _parse_head_and_args(stmt: str) -> tuple[str, list[str], list[str]]:
+    mn, flags, head_ops, comma_ops = _parse_head_and_args_ex(stmt)
+    return mn, flags, head_ops + comma_ops
 
 
 def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
-    mn, flags, args = _parse_head_and_args(stmt)
+    mn, flags, head_ops, comma_ops = _parse_head_and_args_ex(stmt)
+    args = head_ops + comma_ops
     fset = set(flags)
     ev = lambda s: eval_expr(s, syms, pc)  # noqa: E731
     w = 0
+
+    if mn == "" and ".word128" in fset:
+        if len(args) == 2:
+            return ((ev(args[0]) & 0xFFFFFFFFFFFFFFFF) << 64) | (ev(args[1]) & 0xFFFFFFFFFFFFFFFF)
+        if len(args) == 1:
+            return ev(args[0]) & ((1 << 128) - 1)
+        raise ValueError(f".word128 expects 1 or 2 operands in statement: {stmt}")
 
     if mn == "stop":
         return _put_bits(0, 127, 122, 0x04)
@@ -419,7 +455,24 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
 
     if mn == "sel":
         w = _put_bits(w, 127, 122, 0x0E)
-        if ".re" in fset or ".im" in fset or len(args) >= 5:
+        bit_sel = None
+        for fl in flags:
+            if fl.startswith(".bit"):
+                bit_sel = int(fl[4:])
+        if bit_sel is not None:
+            w = _put_bits(w, 121, 121, 0)
+            w = _put_bits(w, 120, 117, bit_sel)
+            w = _put_bits(w, 85, 80, ev(args[0]))
+            if len(args) >= 5:
+                w = _put_bits(w, 31, 16, ev(args[1]))
+                w = _put_bits(w, 63, 48, ev(args[2]))
+                w = _put_bits(w, 47, 32, ev(args[3]))
+                w = _put_bits(w, 79, 64, ev(args[4]))
+            else:
+                w = _put_bits(w, 31, 16, ev(args[1]))
+                w = _put_bits(w, 47, 32, ev(args[2]))
+                w = _put_bits(w, 79, 64, ev(args[3]))
+        elif ".re" in fset or ".im" in fset or len(args) >= 5:
             # 3-way compare select: sel .re|.im WR_cmp SRC1(lt), SRC2(eq), SRC3(gt), DST
             w = _put_bits(w, 121, 121, 1)
             w = _put_bits(w, 120, 120, 1 if ".im" in fset else 0)
@@ -429,12 +482,7 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
             w = _put_bits(w, 47, 32, ev(args[3]))
             w = _put_bits(w, 79, 64, ev(args[4]))
         else:
-            bit = 0
-            for fl in flags:
-                if fl.startswith(".bit"):
-                    bit = int(fl[4:])
             w = _put_bits(w, 121, 121, 0)
-            w = _put_bits(w, 120, 117, bit)
             w = _put_bits(w, 85, 80, ev(args[0]))
             w = _put_bits(w, 31, 16, ev(args[1]))
             w = _put_bits(w, 47, 32, ev(args[2]))
@@ -489,7 +537,6 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         tp = 1 if ".cpu" in fset else (2 if ".ext" in fset else (3 if ".int" in fset else 0))
         w = _put_bits(w, 120, 119, tp)
         ev_id = ev(args[0]) if args else 0
-        w = _put_bits(w, 114, 112, ev_id & 7)
         w = _put_bits(w, 98, 96, ev_id & 7)
         return w
 
@@ -528,6 +575,17 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
 
     if mn == "watchdog":
         w = _put_bits(w, 127, 122, 0x0A)
+        for k, v in _WDOG_TR_ENC.items():
+            if k in fset:
+                w = _put_bits(w, 121, 120, v)
+        for k, v in _WDOG_OP_ENC.items():
+            if k in fset:
+                w = _put_bits(w, 117, 116, v)
+        for k, v in _WDOG_EV_ENC.items():
+            if k in fset:
+                w = _put_bits(w, 114, 112, v)
+        if args:
+            w = _put_bits(w, 23, 0, ev(args[0]))
         return w
 
     if mn in ("rdx4", "irdx4"):
@@ -546,8 +604,14 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         w = _put_bits(w, 114, 114, 1 if ".adptv" in fset else 0)
         w = _put_bits(w, 113, 113, 1 if ".23down" in fset else 0)
         w = _put_bits(w, 112, 112, 1 if ".qext" in fset else 0)
+        for k, v in _FFT_REPEAT_ENC.items():
+            if k in fset:
+                w = _put_bits(w, 111, 110, v)
         ind = 1 if ".ind" in fset else 0
         w = _put_bits(w, 109, 109, ind)
+        mm = 0 if ".immed" in fset else (1 if ".const" in fset else 2)
+        w = _put_bits(w, 9, 8, mm)
+        w = _put_bits(w, 7, 7, 1 if ".shift_wr" in fset else 0)
         sh = 0
         for k, v in _SHFT_ENC.items():
             if k in fset:
@@ -556,23 +620,37 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         for k, v in _OVS_ENC.items():
             if k in fset:
                 w = _put_bits(w, 3, 0, v)
-        for k, v in _ADPTV_OFST_ENC.items():
-            if k in fset:
-                w = _put_bits(w, 27, 25, v)
-        # Direct:   vec, src, dst, src_inc, dst_inc, coef [, mca_inc [, adptv_wr]]
+        # Support leading adptv_wr/shft_wr before first comma (RSDK style) as well as trailing
+        min_tail = 5 if ind else 6
+        if len(head_ops) == 1 and len(comma_ops) >= min_tail:
+            w = _put_bits(w, 15, 10, ev(head_ops[0]))
+            vargs = comma_ops
+        else:
+            vargs = args
+        # Direct:   vec, src, dst, src_inc, dst_inc, coef [, mca_inc [, adptv_wr]] (or [, cc_re] for .immed)
         # Indirect: vec, WR_x,     src_inc, dst_inc, coef [, mca_inc [, adptv_wr]]
-        w = _put_bits(w, 108, 96, ev(args[0]))
-        w = _put_bits(w, 95, 80, ev(args[1]))
+        w = _put_bits(w, 108, 96, ev(vargs[0]))
+        w = _put_bits(w, 95, 80, ev(vargs[1]))
         if not ind:
-            w = _put_bits(w, 79, 64, ev(args[2]))
+            w = _put_bits(w, 79, 64, ev(vargs[2]))
         k = 2 if ind else 3
-        w = _put_bits(w, 47, 40, ev(args[k]))
-        w = _put_bits(w, 39, 32, ev(args[k + 1]))
-        w = _put_bits(w, 63, 48, ev(args[k + 2]))
-        if len(args) > k + 3:
-            w = _put_bits(w, 24, 16, ev(args[k + 3]))
-        if len(args) > k + 4:
-            w = _put_bits(w, 15, 10, ev(args[k + 4]))
+        w = _put_bits(w, 47, 40, ev(vargs[k]))
+        w = _put_bits(w, 39, 32, ev(vargs[k + 1]))
+        w = _put_bits(w, 63, 48, ev(vargs[k + 2]))
+        if mm == 0:
+            if len(vargs) > k + 3:
+                w = _put_bits(w, 31, 16, ev(vargs[k + 3]))
+        else:
+            for fk, fv in _MCA_MOD_ENC.items():
+                if fk in fset:
+                    w = _put_bits(w, 31, 28, fv)
+            for fk, fv in _ADPTV_OFST_ENC.items():
+                if fk in fset:
+                    w = _put_bits(w, 27, 25, fv)
+            if len(vargs) > k + 3:
+                w = _put_bits(w, 24, 16, ev(vargs[k + 3]))
+            if len(vargs) > k + 4:
+                w = _put_bits(w, 15, 10, ev(vargs[k + 4]))
         return w
 
     if mn in ("rdx2", "irdx2"):
@@ -587,8 +665,12 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         w = _put_bits(w, 114, 114, 1 if ".adptv" in fset else 0)
         w = _put_bits(w, 113, 113, 1 if ".23down" in fset else 0)
         w = _put_bits(w, 112, 112, 1 if ".qext" in fset else 0)
+        for k, v in _FFT_REPEAT_ENC.items():
+            if k in fset:
+                w = _put_bits(w, 111, 110, v)
         ind = 1 if ".ind" in fset else 0
         w = _put_bits(w, 109, 109, ind)
+        w = _put_bits(w, 7, 7, 1 if ".shift_wr" in fset else 0)
         sh = 0
         for k, v in _SHFT_ENC.items():
             if k in fset:
@@ -600,17 +682,23 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         for k, v in _ADPTV_OFST_ENC.items():
             if k in fset:
                 w = _put_bits(w, 27, 25, v)
-        w = _put_bits(w, 108, 96, ev(args[0]))
-        w = _put_bits(w, 95, 80, ev(args[1]))
+        min_tail = 5 if ind else 6
+        if len(head_ops) == 1 and len(comma_ops) >= min_tail:
+            w = _put_bits(w, 15, 10, ev(head_ops[0]))
+            vargs = comma_ops
+        else:
+            vargs = args
+        w = _put_bits(w, 108, 96, ev(vargs[0]))
+        w = _put_bits(w, 95, 80, ev(vargs[1]))
         if not ind:
-            w = _put_bits(w, 79, 64, ev(args[2]))
+            w = _put_bits(w, 79, 64, ev(vargs[2]))
         k = 2 if ind else 3
-        w = _put_bits(w, 47, 40, ev(args[k]))
-        w = _put_bits(w, 39, 32, ev(args[k + 1]))
-        if len(args) > k + 2:
-            w = _put_bits(w, 63, 48, ev(args[k + 2]))
-        if len(args) > k + 3:
-            w = _put_bits(w, 15, 10, ev(args[k + 3]))
+        w = _put_bits(w, 47, 40, ev(vargs[k]))
+        w = _put_bits(w, 39, 32, ev(vargs[k + 1]))
+        if len(vargs) > k + 2:
+            w = _put_bits(w, 63, 48, ev(vargs[k + 2]))
+        if len(vargs) > k + 3:
+            w = _put_bits(w, 15, 10, ev(vargs[k + 3]))
         return w
 
     if mn == "win":
@@ -628,25 +716,46 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         elif ".const" in fset: mm = 1
         elif ".caddr" in fset: mm = 2
         w = _put_bits(w, 9, 8, mm)
+        w = _put_bits(w, 7, 7, 1 if ".shift_wr" in fset else 0)
         sh = 0
         for k, v in _SHFT_ENC.items():
             if k in fset:
                 sh = v
         w = _put_bits(w, 6, 4, sh)
-        w = _put_bits(w, 108, 96, ev(args[0]))
-        w = _put_bits(w, 95, 80, ev(args[1]))
+        min_tail = 5 if ind else 6
+        if len(head_ops) == 1 and len(comma_ops) >= min_tail:
+            w = _put_bits(w, 15, 10, ev(head_ops[0]))
+            vargs = comma_ops
+        else:
+            vargs = args
+        w = _put_bits(w, 108, 96, ev(vargs[0]))
+        w = _put_bits(w, 95, 80, ev(vargs[1]))
         if not ind:
-            w = _put_bits(w, 79, 64, ev(args[2]))
+            w = _put_bits(w, 79, 64, ev(vargs[2]))
         k = 2 if ind else 3
-        w = _put_bits(w, 47, 40, ev(args[k]))
-        w = _put_bits(w, 39, 32, ev(args[k + 1]))
-        w = _put_bits(w, 63, 48, ev(args[k + 2]))
-        if len(args) > k + 3:
-            w = _put_bits(w, 24, 16, ev(args[k + 3]))
+        w = _put_bits(w, 47, 40, ev(vargs[k]))
+        w = _put_bits(w, 39, 32, ev(vargs[k + 1]))
+        w = _put_bits(w, 63, 48, ev(vargs[k + 2]))
+        if mm == 0:
+            if len(vargs) > k + 3:
+                w = _put_bits(w, 31, 16, ev(vargs[k + 3]))
+        else:
+            for fk, fv in _MCA_MOD_ENC.items():
+                if fk in fset:
+                    w = _put_bits(w, 31, 28, fv)
+            for fk, fv in _ADPTV_OFST_ENC.items():
+                if fk in fset:
+                    w = _put_bits(w, 27, 25, fv)
+            if len(vargs) > k + 3:
+                w = _put_bits(w, 24, 16, ev(vargs[k + 3]))
+            if len(vargs) > k + 4:
+                w = _put_bits(w, 15, 10, ev(vargs[k + 4]))
         return w
 
     if mn == "copy":
         w = _put_bits(w, 127, 122, 0x25)
+        dt = 2 if ".log2" in fset else (1 if ".cmplx" in fset else 0)
+        w = _put_bits(w, 121, 120, dt)
         ct = 0
         for fl in flags:
             nm = fl[1:]
@@ -655,6 +764,7 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         w = _put_bits(w, 116, 112, ct)
         w = _put_bits(w, 117, 117, 1 if ".rst_wr" in fset else 0)
         w = _put_bits(w, 111, 111, 1 if ".reset_values" in fset else 0)
+        w = _put_bits(w, 110, 110, 1 if ".mask" in fset else 0)
         ind = 1 if ".ind" in fset else 0
         w = _put_bits(w, 109, 109, ind)
         if ".abs_abs" in fset or ".abs_abs_proc" in fset:
@@ -662,12 +772,27 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         elif ".abs_mag" in fset or ".abs_mag_proc" in fset:
             w = _put_bits(w, 119, 118, 2)
 
-        if ct == 11:  # copy.clear vec, dst, dst_inc, cp_mask
+        if ct == 11:
+            # 4 args (standard): vec, dst, dst_inc, cp_mask
+            # 5 args (with src): vec, src, dst, dst_inc, cp_mask
+            # 6 args (full):     vec, src, dst, src_inc, dst_inc, cp_mask
             w = _put_bits(w, 108, 96, ev(args[0]))
-            w = _put_bits(w, 79, 64, ev(args[1]))
-            w = _put_bits(w, 39, 32, ev(args[2]))
-            if len(args) > 3:
-                w = _put_bits(w, 31, 0, ev(args[3]))
+            if len(args) >= 6:
+                w = _put_bits(w, 95, 80, ev(args[1]))
+                w = _put_bits(w, 79, 64, ev(args[2]))
+                w = _put_bits(w, 47, 40, ev(args[3]))
+                w = _put_bits(w, 39, 32, ev(args[4]))
+                w = _put_bits(w, 31, 0, ev(args[5]))
+            elif len(args) == 5:
+                w = _put_bits(w, 95, 80, ev(args[1]))
+                w = _put_bits(w, 79, 64, ev(args[2]))
+                w = _put_bits(w, 39, 32, ev(args[3]))
+                w = _put_bits(w, 31, 0, ev(args[4]))
+            else:
+                w = _put_bits(w, 79, 64, ev(args[1]))
+                w = _put_bits(w, 39, 32, ev(args[2]))
+                if len(args) > 3:
+                    w = _put_bits(w, 31, 0, ev(args[3]))
         else:
             # Direct:   copy.<type> vec, src, dst, src_inc, dst_inc [, blk_src, blk_dst] | [, cp_mask]
             # Indirect: copy.<type>.ind vec, WR_x, src_inc, dst_inc [, ...]
@@ -681,6 +806,8 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
             if ct in (3, 13, 14, 15, 16) and len(args) >= k + 4:
                 w = _put_bits(w, 63, 56, ev(args[k + 2]))
                 w = _put_bits(w, 54, 48, ev(args[k + 3]))
+                if len(args) >= k + 5:
+                    w = _put_bits(w, 31, 0, ev(args[k + 4]))
             elif ct in (1, 2, 17, 18, 19, 20) and len(args) >= k + 3:
                 if len(args) == k + 3:
                     w = _put_bits(w, 31, 0, ev(args[k + 2]))
@@ -689,6 +816,10 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
                     w = _put_bits(w, 31, 16, ev(args[k + 3]))
             elif ct == 21 and len(args) >= k + 3:
                 w = _put_bits(w, 63, 48, ev(args[k + 2]))
+                if len(args) >= k + 4:
+                    w = _put_bits(w, 31, 0, ev(args[k + 3]))
+            elif len(args) >= k + 3:
+                w = _put_bits(w, 31, 0, ev(args[k + 2]))
         return w
 
     if mn == "vmt":
@@ -719,40 +850,60 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         ind = 1 if ".ind" in fset else 0
         w = _put_bits(w, 109, 109, ind)
 
-        # Head tokens before the first comma may carry s2 WR/imm (and optionally s3 WR)
+        # Head tokens before the first comma may carry s2 WR/imm (and imdt for s2==3, or s3 WR)
         tail_min = 4 if ind else 5
-        idx = 0
-        if s2 in (1, 2, 3, 4, 5, 6, 7) and len(args) > tail_min:
-            w = _put_bits(w, 15, 0, ev(args[0]))
-            idx = 1
-            if len(args) - idx > tail_min:
-                w = _put_bits(w, 63, 48, ev(args[1]))
-                idx = 2
-        w = _put_bits(w, 108, 96, ev(args[idx]))
-        w = _put_bits(w, 95, 80, ev(args[idx + 1]))
+        if s2 in (1, 2, 3, 4, 5, 6, 7) and head_ops and len(comma_ops) >= tail_min:
+            w = _put_bits(w, 15, 0, ev(head_ops[0]))
+            if len(head_ops) >= 2:
+                if s2 == 3:
+                    w = _put_bits(w, 31, 16, ev(head_ops[1]))
+                else:
+                    w = _put_bits(w, 63, 48, ev(head_ops[1]))
+            vargs = comma_ops
+        else:
+            idx = 0
+            if s2 in (1, 2, 3, 4, 5, 6, 7) and len(args) > tail_min:
+                w = _put_bits(w, 15, 0, ev(args[0]))
+                idx = 1
+                if len(args) - idx > tail_min:
+                    if s2 == 3:
+                        w = _put_bits(w, 31, 16, ev(args[1]))
+                    else:
+                        w = _put_bits(w, 63, 48, ev(args[1]))
+                    idx = 2
+            vargs = args[idx:]
+        w = _put_bits(w, 108, 96, ev(vargs[0]))
+        w = _put_bits(w, 95, 80, ev(vargs[1]))
         if not ind:
-            w = _put_bits(w, 79, 64, ev(args[idx + 2]))
-        k = idx + (2 if ind else 3)
-        w = _put_bits(w, 47, 40, ev(args[k]))
-        w = _put_bits(w, 39, 32, ev(args[k + 1]))
-        if s3 and len(args) > k + 2:
-            w = _put_bits(w, 63, 48, ev(args[k + 2]))
+            w = _put_bits(w, 79, 64, ev(vargs[2]))
+        k = 2 if ind else 3
+        w = _put_bits(w, 47, 40, ev(vargs[k]))
+        w = _put_bits(w, 39, 32, ev(vargs[k + 1]))
+        if len(vargs) > k + 2:
+            w = _put_bits(w, 63, 48, ev(vargs[k + 2]))
         return w
 
     if mn in ("scp", "fir"):
         w = _put_bits(w, 127, 122, 0x2A if mn == "scp" else 0x29)
         w = _put_bits(w, 121, 121, 1 if ".cmplx" in fset else 0)
         cm = 0
-        if ".coef_im" in fset: cm = 2
-        elif ".coef_re" in fset: cm = 3
+        if ".cmplx_win" in fset: cm = 1
+        elif ".coef_im" in fset or ".real_win_im_tram" in fset: cm = 2
+        elif ".coef_re" in fset or ".real_win_real_tram" in fset: cm = 3
         w = _put_bits(w, 120, 119, cm)
+        if mn == "fir":
+            w = _put_bits(w, 116, 116, 1 if ".const_init" in fset else 0)
         ind = 1 if ".ind" in fset else 0
         w = _put_bits(w, 109, 109, ind)
+        w = _put_bits(w, 7, 7, 1 if ".shift_wr" in fset else 0)
         sh = 0
         for k, v in _SHFT_ENC.items():
             if k in fset:
                 sh = v
         w = _put_bits(w, 6, 4, sh)
+        for k, v in _ADPTV_OFST_ENC.items():
+            if k in fset:
+                w = _put_bits(w, 27, 25, v)
         taps = ev(args[0])
         w = _put_bits(w, 115, 112, taps & 0xF)
         w = _put_bits(w, 108, 96, ev(args[1]))
@@ -763,12 +914,17 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         w = _put_bits(w, 47, 40, ev(args[k]))
         w = _put_bits(w, 39, 32, ev(args[k + 1]))
         w = _put_bits(w, 63, 48, ev(args[k + 2]))
+        if len(args) > k + 3:
+            w = _put_bits(w, 15, 10, ev(args[k + 3]))
         return w
 
     if mn == "hist":
         w = _put_bits(w, 127, 122, 0x24)
         dt = 2 if ".log2" in fset else (1 if ".cmplx" in fset else 0)
         w = _put_bits(w, 121, 120, dt)
+        pre = 1 if (".abs_abs" in fset or ".abs_abs_proc" in fset) else (
+              2 if (".abs_mag" in fset or ".abs_mag_proc" in fset) else 0)
+        w = _put_bits(w, 119, 118, pre)
         hm = 0
         if ".read" in fset: hm = 1
         elif ".acc" in fset: hm = 2
@@ -810,11 +966,14 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         w = _put_bits(w, 111, 110, ip)
         ind = 1 if ".ind" in fset else 0
         w = _put_bits(w, 109, 109, ind)
+        w = _put_bits(w, 23, 23, 1 if ".preload" in fset else 0)
         w = _put_bits(w, 22, 22, 1 if ".ge_thld" in fset else 0)
         om = 1 if ".tag" in fset else (2 if ".idx" in fset else 0)
         w = _put_bits(w, 21, 20, om)
         bf = 1 if ".16bits" in fset else (2 if ".24bits" in fset else 0)
         w = _put_bits(w, 19, 18, bf)
+        mxn = 1 if ".maxsn_16" in fset else (2 if ".maxsn_8" in fset else (3 if ".maxsn_4" in fset else 0))
+        w = _put_bits(w, 17, 16, mxn)
         w = _put_bits(w, 108, 96, ev(args[0]))
         w = _put_bits(w, 95, 80, ev(args[1]))
         if not ind:
@@ -831,9 +990,11 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         w = _put_bits(w, 121, 121, 1 if ".ind" in fset else 0)
         w = _put_bits(w, 120, 120, 1 if ".signext" in fset else 0)
         pk = 0
-        for k, v in _PDMA_PACK_ENC.items():
-            if k in fset:
-                pk = v
+        for fl in flags:
+            if fl in _PDMA_PACK_ENC:
+                pk = _PDMA_PACK_ENC[fl]
+            elif fl.startswith(".pack") and fl[5:].isdigit():
+                pk = int(fl[5:]) & 0x3F
         w = _put_bits(w, 119, 114, pk)
         w = _put_bits(w, 113, 113, 1 if ".opram2sysram" in fset else 0)
         w = _put_bits(w, 112, 112, 1 if ".sync" in fset else 0)
@@ -848,6 +1009,14 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
 
     if mn == "sort":
         w = _put_bits(w, 127, 122, 0x2D)
+        dt = 2 if ".log2" in fset else (1 if ".cmplx" in fset else 0)
+        w = _put_bits(w, 121, 120, dt)
+        pre = 1 if (".abs_abs" in fset or ".abs_abs_proc" in fset) else (
+              2 if (".abs_mag" in fset or ".abs_mag_proc" in fset) else 0)
+        w = _put_bits(w, 119, 118, pre)
+        for fl in flags:
+            if fl.startswith(".rank") and fl[5:].isdigit():
+                w = _put_bits(w, 21, 18, int(fl[5:]))
         ss = 2 if ".ss16" in fset else (1 if ".ss8" in fset else 0)
         w = _put_bits(w, 17, 16, ss)
         ip = 2 if (".in_48" in fset or ".in_48packed" in fset) else (1 if ".in_24im" in fset else 0)

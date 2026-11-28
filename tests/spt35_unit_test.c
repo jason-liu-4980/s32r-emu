@@ -164,13 +164,57 @@ static void test_vm_lifecycle_hooks_and_snapshot(void) {
     assert(spt35_get_pc(c) == 0x1010u);
     assert(spt35_get_wr(c, 2) == 0ULL);
 
-    /* Disassembly check */
-    char dis[128];
+    /* Disassembly check (both summary and lossless .pspt) */
+    char dis[256];
     assert(spt35_disasm_at(c, 0x1000u, dis, sizeof(dis)) > 0);
     assert(strstr(dis, "set") != NULL);
+    assert(spt35_disasm_pspt_at(c, 0x1000u, 1, dis, sizeof(dis)) > 0);
+    assert(strcmp(dis, "set #0x1234, WR_1") == 0);
+    assert(spt35_disasm_pspt_at(c, 0x1000u, 0, dis, sizeof(dis)) > 0);
+    assert(strcmp(dis, "set #0x1234, 0x0001") == 0);
 
     free(snap);
     spt35_free(c);
+}
+
+static void test_pspt_formatter_and_reserved_bits(void) {
+    char buf[256];
+    assert(spt35_format_addr(0u, 1, buf, sizeof(buf)) > 0 && strcmp(buf, "WR_0") == 0);
+    assert(spt35_format_addr(47u, 1, buf, sizeof(buf)) > 0 && strcmp(buf, "WR_47") == 0);
+    assert(spt35_format_addr(0x1012u, 1, buf, sizeof(buf)) > 0 && strcmp(buf, "0x1012") == 0);
+    assert(spt35_format_addr(0x4000u + 0x1000u + 17u * 8u + 3u, 1, buf, sizeof(buf)) > 0 &&
+           strcmp(buf, "TR_1_17_3") == 0);
+    assert(spt35_format_addr(0x8000u + 5u * 0x1000u + 12u * 8u + 7u, 1, buf, sizeof(buf)) > 0 &&
+           strcmp(buf, "OR_5_12_7") == 0);
+    assert(spt35_format_addr(0x8000u, 0, buf, sizeof(buf)) > 0 && strcmp(buf, "0x8000") == 0);
+
+    /* Valid stop -> has_unknown_bits == 0 */
+    spt35_insn ins = { 0ULL, (uint64_t)SPT35_OP_STOP << 58, SPT35_OP_STOP, 1u };
+    spt35_pspt_opts opts = { 1, NULL };
+    int unk = -1;
+    spt35_format_pspt(0u, &ins, &opts, buf, sizeof(buf), &unk);
+    assert(unk == 0 && strcmp(buf, "stop") == 0);
+
+    /* Non-zero reserved bit on stop -> has_unknown_bits == 1 */
+    ins.lo = 1ULL;
+    spt35_format_pspt(0u, &ins, &opts, buf, sizeof(buf), &unk);
+    assert(unk == 1);
+
+    /* Unknown opcode -> has_unknown_bits == 1 and .word128 fallback */
+    spt35_insn bad = { 0x1122334455667788ULL, (0x3FULL << 58) | 0x55ULL, 0x3Fu, 0u };
+    spt35_format_pspt(0u, &bad, &opts, buf, sizeof(buf), &unk);
+    assert(unk == 1 && strncmp(buf, ".word128 0x", 11) == 0);
+
+    /* Conditional jump with explicit label */
+    spt35_insn jmp = {
+        (0x20ULL << 32),
+        ((uint64_t)SPT35_OP_JUMP << 58) | (1ULL << 57) | (2ULL << 53) | (3ULL << 16),
+        SPT35_OP_JUMP,
+        1u
+    };
+    spt35_pspt_opts jopts = { 1, "L_00001020" };
+    spt35_format_pspt(0x1000u, &jmp, &jopts, buf, sizeof(buf), &unk);
+    assert(unk == 0 && strcmp(buf, "jump .bit2, WR_3, L_00001020") == 0);
 }
 
 static void test_fmtb_exp_api_rehash_and_snapshot(void) {
@@ -259,6 +303,7 @@ int main(void) {
     test_vmt_atan2_q20();
     test_rdx4_rdx2_fft64_and_cp4q();
     test_vm_lifecycle_hooks_and_snapshot();
+    test_pspt_formatter_and_reserved_bits();
     test_fmtb_exp_api_rehash_and_snapshot();
     printf("spt35_unit_test: ALL PASS\n");
     return 0;

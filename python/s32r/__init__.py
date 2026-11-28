@@ -17,6 +17,7 @@ from .bbe32 import (
 from .bus import S32rBus
 from .spt35 import Spt35Stop, Spt35Vm
 from .spt35_asm import assemble_pspt, assemble_pspt_file
+from .spt35_disasm import disasm_pspt, disasm_pspt_file, disasm_pspt_insn, format_spt_addr
 from .system import S32rSystem
 
 __all__ = [
@@ -26,6 +27,10 @@ __all__ = [
     "Spt35Stop",
     "assemble_pspt",
     "assemble_pspt_file",
+    "disasm_pspt",
+    "disasm_pspt_file",
+    "disasm_pspt_insn",
+    "format_spt_addr",
     "Bbe32Vm",
     "Bbe32State",
     "Bbe32Trap",

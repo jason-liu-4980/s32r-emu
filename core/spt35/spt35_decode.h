@@ -84,6 +84,24 @@ const char *spt35_opcode_name(uint8_t opcode);
 /* Format a decoded SPT 3.x instruction into human-readable assembly text. */
 int spt35_format_insn(uint32_t va, const spt35_insn *in, char *buf, size_t len);
 
+/* Options for lossless re-assemblable `.pspt` formatting. */
+typedef struct spt35_pspt_opts {
+    int         symbolize_addrs; /* 1: OR_b_c_s / TR_b_c_s / WR_n; 0: hex */
+    const char *jump_label;      /* optional label name for JUMP targets */
+} spt35_pspt_opts;
+
+/* Format a 16-bit SPT internal address (WR_0..47, TR_b_c_s, OR_b_c_s, or hex). */
+int spt35_format_addr(uint16_t addr, int symbolize, char *buf, size_t len);
+
+/* Format a decoded SPT 3.x instruction into lossless re-assemblable `.pspt` text.
+ * If non-NULL, `*has_unknown_bits` is set to 1 when the instruction is unknown or
+ * contains non-zero reserved/unmapped bits outside the formatted `.pspt` syntax
+ * (so callers requiring strict 0-bit round-trip can emit `.word128`). */
+int spt35_format_pspt(uint32_t va, const spt35_insn *in,
+                      const spt35_pspt_opts *opts,
+                      char *buf, size_t len,
+                      int *has_unknown_bits);
+
 #ifdef __cplusplus
 }
 #endif

@@ -33,7 +33,7 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "python"))
 
-from s32r import Bbe32Vm, Spt35Stop, Spt35Vm, assemble_pspt_file  # noqa: E402
+from s32r import Bbe32Vm, Spt35Stop, Spt35Vm, assemble_pspt, assemble_pspt_file, disasm_pspt  # noqa: E402
 
 _RSDK_ENV = os.environ.get("NXP_RSDK_DIR", "").strip()
 RSDK_DIR = Path(_RSDK_ENV) if _RSDK_ENV else None
@@ -698,6 +698,11 @@ class TestSpt35RsdkExtended(unittest.TestCase):
             code, _ = assemble_pspt_file(p, defines=defines, include_dirs=[inc_dir])
             self.assertGreater(len(code), 0, f"Empty output for {p.name}")
             self.assertEqual(len(code) % 16, 0)
+            # Lossless .pspt round-trip on every single official kernel (0-bit exact, 0 .word128)
+            dis_src = disasm_pspt(code, base_va=0x0)
+            self.assertNotIn(".word128", dis_src, f"Unexpected .word128 fallback in {p.name}")
+            rt_code, _ = assemble_pspt(dis_src, base_va=0x0)
+            self.assertEqual(rt_code, code, f".pspt round-trip mismatch in {p.name}")
             all_code.extend(code)
 
         build_dir = Path(os.environ.get("S32R_BUILD", REPO_ROOT / "build"))
@@ -709,6 +714,12 @@ class TestSpt35RsdkExtended(unittest.TestCase):
             res = subprocess.run([str(dis_bin), "--stats", str(tmp)], capture_output=True, text=True, check=True)
             total = len(all_code) // 16
             self.assertIn(f"total={total} valid={total} invalid=0", res.stdout)
+            # Verify C11 `spt35dis --pspt` matches Python `disasm_pspt()` and round-trips 0-bit exact
+            res_pspt = subprocess.run([str(dis_bin), "--pspt", str(tmp), "0x0"], capture_output=True, text=True, check=True)
+            self.assertNotIn(".word128", res_pspt.stdout)
+            self.assertEqual(res_pspt.stdout, disasm_pspt(bytes(all_code), base_va=0x0))
+            rt_all, _ = assemble_pspt(res_pspt.stdout, base_va=0x0)
+            self.assertEqual(rt_all, bytes(all_code))
         finally:
             tmp.unlink(missing_ok=True)
 

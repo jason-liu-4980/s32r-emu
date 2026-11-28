@@ -21,6 +21,7 @@ BINUTILS_CFLAGS := -O2 -g -std=gnu11 -Wno-unused-parameter -Wno-sign-compare -Wn
 
 SPT35_SRCS = \
 	core/spt35/spt35_decode.c \
+	core/spt35/spt35_pspt.c \
 	core/spt35/spt35_arith.c \
 	core/spt35/spt35_mem.c \
 	core/spt35/spt35_exec.c \
@@ -58,7 +59,7 @@ ifeq ($(UNAME_S),Darwin)
 	ln -sf libspt35.so $(O)/libspt35.dylib
 endif
 
-$(O)/spt35dis: tools/spt35dis.c $(O)/spt35_spt35_decode.o | $(O)
+$(O)/spt35dis: tools/spt35dis.c $(O)/spt35_spt35_decode.o $(O)/spt35_spt35_pspt.o | $(O)
 	$(CC) $(CFLAGS) $^ -o $@
 
 $(O)/bbe32_xtensa_modules.o: core/bbe32/binutils/xtensa-modules.c $(BBE32_DIS_HDRS) | $(O)

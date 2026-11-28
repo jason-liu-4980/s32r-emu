@@ -124,6 +124,8 @@ with S32rSystem(profile="s32r41") as emu:
 ```bash
 ./build/spt35dis kernel.bin 0x00000000
 ./build/spt35dis --stats kernel.bin
+./build/spt35dis --pspt --comments kernel.bin 0x34380000 -o kernel.pspt
+python3 -m s32r.spt35_disasm --comments kernel.bin 0x34380000 -o kernel.pspt
 
 ./build/bbe32dis firmware.elf
 ./build/bbe32dis --stats firmware.elf
