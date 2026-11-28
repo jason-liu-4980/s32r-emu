@@ -11,7 +11,7 @@
 #include <string.h>
 
 #define SPT35_SNAP_MAGIC   0x53505435u /* "SPT5" */
-#define SPT35_SNAP_VERSION 2u
+#define SPT35_SNAP_VERSION 3u
 
 spt35_core *spt35_new(const s32r_bus *bus) {
     spt35_core *c = (spt35_core *)calloc(1, sizeof(spt35_core));
@@ -82,6 +82,7 @@ void spt35_reset(spt35_core *c, uint32_t entry_pc) {
     c->trap_pc = 0;
     c->loop_sp = 0;
     memset(&c->rpt, 0, sizeof(c->rpt));
+    c->active_thread = 0u;
     c->vmt_sum = 0;
 }
 
@@ -293,6 +294,7 @@ typedef struct {
     uint32_t spr_rej;
     int32_t  loop_sp;
     int32_t  sysram_be;
+    uint32_t active_thread;
     uint32_t n_fmtb;
     int64_t  vmt_sum;
     uint64_t wr[64];
@@ -325,9 +327,10 @@ size_t spt35_save(const spt35_core *c, uint8_t *buf) {
     hdr.pc        = c->pc;
     hdr.trap_pc   = c->trap_pc;
     hdr.spr_rej   = c->spr_rej;
-    hdr.loop_sp   = c->loop_sp;
-    hdr.sysram_be = c->sysram_be;
-    hdr.n_fmtb    = (uint32_t)c->fmtb_len;
+    hdr.loop_sp       = c->loop_sp;
+    hdr.sysram_be     = c->sysram_be;
+    hdr.active_thread = (uint32_t)c->active_thread;
+    hdr.n_fmtb        = (uint32_t)c->fmtb_len;
     hdr.vmt_sum   = c->vmt_sum;
     memcpy(hdr.wr,       c->wr,       sizeof(hdr.wr));
     memcpy(hdr.hist_acc, c->hist_acc, sizeof(hdr.hist_acc));
@@ -369,9 +372,10 @@ int spt35_load(spt35_core *c, const uint8_t *buf, size_t len) {
     c->pc        = hdr.pc;
     c->trap_pc   = hdr.trap_pc;
     c->spr_rej   = hdr.spr_rej;
-    c->loop_sp   = hdr.loop_sp;
-    c->sysram_be = hdr.sysram_be;
-    c->vmt_sum   = hdr.vmt_sum;
+    c->loop_sp       = hdr.loop_sp;
+    c->sysram_be     = hdr.sysram_be;
+    c->active_thread = (uint8_t)hdr.active_thread;
+    c->vmt_sum       = hdr.vmt_sum;
     memcpy(c->wr,       hdr.wr,       sizeof(c->wr));
     memcpy(c->hist_acc, hdr.hist_acc, sizeof(c->hist_acc));
     memcpy(c->loops,    hdr.loops,    sizeof(c->loops));

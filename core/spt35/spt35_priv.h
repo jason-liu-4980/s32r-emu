@@ -84,6 +84,7 @@ struct spt35_core {
     spt35_loop_frame   loops[SPT35_MAX_LOOP_DEPTH];
     int                loop_sp;
     spt35_repeat_state rpt;
+    uint8_t            active_thread; /* 0 = main sequencer, 1..15 = active sub-thread */
 
     /* Sideband block-exponent storage for CP4Q_FMTB / CP16_FMTB */
     spt35_fmtb_ent *fmtb_tab;
@@ -110,7 +111,7 @@ uint64_t spt35_cell_read48(const spt35_core *c, uint32_t addr);
 void     spt35_cell_write48(spt35_core *c, uint32_t addr, uint64_t val48);
 
 int spt35_exec_copy(spt35_core *c, const spt35_insn *in,
-                    int32_t src_adj, int32_t dst_adj);
+                    int32_t src_adj, int32_t dst_adj, int32_t tw_adj);
 int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
                     int32_t or_adj, int32_t sys_adj);
 int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,

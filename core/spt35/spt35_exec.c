@@ -74,6 +74,7 @@ static int exec_rdx4(spt35_core *c, const spt35_insn *in, int inv,
         src_addr = (uint32_t)((iv >> 24) & 0xFFFFu);
         dst_addr = (uint32_t)(iv & 0xFFFFu);
     }
+    if (n == 0u) n = 8192u;
     src_addr  = (uint32_t)((int32_t)src_addr  + src_adj)  & 0xFFFFu;
     dst_addr  = (uint32_t)((int32_t)dst_addr  + dst_adj)  & 0xFFFFu;
     coef_addr = (uint32_t)((int32_t)coef_addr + coef_adj) & 0xFFFFu;
@@ -182,6 +183,7 @@ static int exec_rdx2(spt35_core *c, const spt35_insn *in, int inv,
         src_addr = (uint32_t)((iv >> 24) & 0xFFFFu);
         dst_addr = (uint32_t)(iv & 0xFFFFu);
     }
+    if (n == 0u) n = 8192u;
     src_addr  = (uint32_t)((int32_t)src_addr  + src_adj)  & 0xFFFFu;
     dst_addr  = (uint32_t)((int32_t)dst_addr  + dst_adj)  & 0xFFFFu;
     coef_addr = (uint32_t)((int32_t)coef_addr + coef_adj) & 0xFFFFu;
@@ -271,6 +273,7 @@ static int exec_win(spt35_core *c, const spt35_insn *in,
         src_addr = (uint32_t)((iv >> 24) & 0xFFFFu);
         dst_addr = (uint32_t)(iv & 0xFFFFu);
     }
+    if (n == 0u) n = 8192u;
     src_addr  = (uint32_t)((int32_t)src_addr  + src_adj)  & 0xFFFFu;
     dst_addr  = (uint32_t)((int32_t)dst_addr  + dst_adj)  & 0xFFFFu;
     coef_addr = (uint32_t)((int32_t)coef_addr + coef_adj) & 0xFFFFu;
@@ -460,13 +463,13 @@ static int exec_vmt(spt35_core *c, const spt35_insn *in,
             vr[i] += or_;
             if (in_cmplx) vi[i] += oi_;
         }
-    } else if (s2 == 4u || s2 == 5u || s2 == 6u) { /* vec_add / vec_sub / vec_ext */
+    } else if (s2 == 4u || s2 == 7u) { /* vec_add / vec_sub */
         int32_t *v2_re = NULL, *v2_im = NULL;
         uint32_t v2_off = 0, v2_cap = 0;
         if (spt35_bank_ptrs(c, extra, &v2_re, &v2_im, &v2_off, &v2_cap) == 0) {
             for (uint32_t i = 0; i < n; i++) {
                 uint32_t idx2 = (v2_off + i) & (v2_cap - 1u);
-                if (s2 == 6u) {
+                if (s2 == 7u) {
                     vr[i] -= v2_re[idx2];
                     if (in_cmplx) vi[i] -= v2_im[idx2];
                 } else {
@@ -474,6 +477,30 @@ static int exec_vmt(spt35_core *c, const spt35_insn *in,
                     if (in_cmplx) vi[i] += v2_im[idx2];
                 }
             }
+        }
+    } else if (s2 == 5u) { /* per-element signed 6-bit vector shift from OPRAM/TRAM */
+        int32_t *v2_re = NULL, *v2_im = NULL;
+        uint32_t v2_off = 0, v2_cap = 0;
+        if (spt35_bank_ptrs(c, extra, &v2_re, &v2_im, &v2_off, &v2_cap) == 0) {
+            for (uint32_t i = 0; i < n; i++) {
+                uint32_t idx2 = (v2_off + i) & (v2_cap - 1u);
+                int sh = (int)spt35_sext((uint64_t)(uint32_t)v2_re[idx2] & 0x3FULL, 6u);
+                if (sh >= 0) {
+                    vr[i] = vr[i] << (unsigned)sh;
+                    vi[i] = vi[i] << (unsigned)sh;
+                } else {
+                    unsigned rsh = (unsigned)(-sh);
+                    vr[i] = spt35_asr64(vr[i], rsh);
+                    vi[i] = spt35_asr64(vi[i], rsh);
+                }
+                if (op_pack) vi[i] = 0;
+            }
+        }
+    } else if (s2 == 6u) { /* CORDIC vectoring-mode atan2(im, re) in Q3.20 radians */
+        unsigned iters = extra & 0x1Fu;
+        for (uint32_t i = 0; i < n; i++) {
+            vr[i] = (int64_t)spt35_vmt_atan2_q20((int32_t)vr[i], (int32_t)vi[i], iters);
+            vi[i] = 0;
         }
     }
 
@@ -520,7 +547,8 @@ static int exec_scp_fir(spt35_core *c, const spt35_insn *in, int is_fir,
                         int32_t src_adj, int32_t dst_adj, int32_t coef_adj) {
     unsigned in_cmplx = (unsigned)spt35_bits(in, 121, 121);
     unsigned cmode    = (unsigned)spt35_bits(in, 120, 119); /* 0=cmplx, 2=im, 3=re */
-    uint32_t taps     = (uint32_t)spt35_bits(in, 115, 112) + 1u;
+    uint32_t taps     = (uint32_t)spt35_bits(in, 115, 112);
+    if (taps == 0u) taps = 16u; /* direct 4-bit field: 1..15, 0 encodes 16 taps */
     unsigned ima      = (unsigned)spt35_bits(in, 109, 109);
     uint32_t n        = (uint32_t)spt35_bits(in, 108, 96);
     uint32_t src_addr = (uint32_t)spt35_bits(in, 95, 80);
@@ -536,6 +564,7 @@ static int exec_scp_fir(spt35_core *c, const spt35_insn *in, int is_fir,
         src_addr = (uint32_t)((iv >> 24) & 0xFFFFu);
         dst_addr = (uint32_t)(iv & 0xFFFFu);
     }
+    if (n == 0u) n = 8192u;
     src_addr  = (uint32_t)((int32_t)src_addr  + src_adj)  & 0xFFFFu;
     dst_addr  = (uint32_t)((int32_t)dst_addr  + dst_adj)  & 0xFFFFu;
     coef_addr = (uint32_t)((int32_t)coef_addr + coef_adj) & 0xFFFFu;
@@ -628,6 +657,7 @@ static int exec_hist(spt35_core *c, const spt35_insn *in,
     uint32_t di       = (uint32_t)spt35_bits(in, 39, 32);
     unsigned nbins    = (bin_sz == 2u) ? 64u : ((bin_sz == 1u) ? 32u : 16u);
 
+    if (n == 0u) n = 8192u;
     src_addr = (uint32_t)((int32_t)src_addr + src_adj) & 0xFFFFu;
     dst_addr = (uint32_t)((int32_t)dst_addr + dst_adj) & 0xFFFFu;
     if (si == 0u) si = 1u;
@@ -674,7 +704,8 @@ static int exec_hist(spt35_core *c, const spt35_insn *in,
 /* ---- MAXS (opcode 0x27) ---- */
 
 static int exec_maxs(spt35_core *c, const spt35_insn *in,
-                     int32_t src_adj, int32_t dst_adj) {
+                     int32_t src_adj, int32_t dst_adj,
+                     int in_rpt, uint32_t rpt_idx) {
     unsigned pre       = (unsigned)spt35_bits(in, 119, 118);
     unsigned in_tag    = (unsigned)spt35_bits(in, 116, 116);
     unsigned mode      = (unsigned)spt35_bits(in, 115, 114); /* 0=gm, 1=lm, 2=lmth, 3=th */
@@ -696,6 +727,7 @@ static int exec_maxs(spt35_core *c, const spt35_insn *in,
         dst_addr = (uint32_t)(iv & 0xFFFFu);
     }
     if (n == 0u) n = 8192u; /* RSDK MAX_VEC_SIZE = 0 encodes 8192 operands */
+    uint32_t dst_base = dst_addr;
     src_addr = (uint32_t)((int32_t)src_addr + src_adj) & 0xFFFFu;
     dst_addr = (uint32_t)((int32_t)dst_addr + dst_adj) & 0xFFFFu;
     if (si == 0u) si = 1u;
@@ -737,7 +769,22 @@ static int exec_maxs(spt35_core *c, const spt35_insn *in,
         }
         uint64_t packed = (((uint64_t)best_i & 0xFFFFFFULL) << 24)
                         | ((uint64_t)(uint32_t)best_v & 0xFFFFFFULL);
-        spt35_cell_write48(c, dst_addr, packed);
+        if (in_rpt && dst_base >= 0x4000u) {
+            /* Under REPEAT, MAXS.GM packs consecutive scalar results across slices
+             * of each OPRAM/TRAM column (advancing columns by dest_add_inc `di`),
+             * regardless of whether rpt_addr_incr1 is coded as 1 or 8 (MEM_SLICES). */
+            int32_t *d_re = NULL, *d_im = NULL;
+            uint32_t d_off = 0, d_cap = 0;
+            if (spt35_bank_ptrs(c, dst_base, &d_re, &d_im, &d_off, &d_cap) == 0) {
+                uint32_t didx = spt35_vec_addr(d_off, rpt_idx, di) & (d_cap - 1u);
+                d_re[didx] = (int32_t)spt35_sext(packed & 0xFFFFFFULL, 24u);
+                d_im[didx] = (int32_t)spt35_sext((packed >> 24) & 0xFFFFFFULL, 24u);
+            } else {
+                spt35_cell_write48(c, dst_addr, packed);
+            }
+        } else {
+            spt35_cell_write48(c, dst_addr, packed);
+        }
         free(vals); free(tags);
         return 0;
     }
@@ -908,19 +955,20 @@ static int exec_sort(spt35_core *c, const spt35_insn *in,
 /* ---- Top-level single-instruction dispatcher (with hardware REPEAT support) ---- */
 
 static int exec_vector_op(spt35_core *c, const spt35_insn *in,
-                          int32_t a0, int32_t a1, int32_t a2) {
+                          int32_t a0, int32_t a1, int32_t a2,
+                          int in_rpt, uint32_t rpt_idx) {
     switch (in->opcode) {
     case SPT35_OP_RDX4:   return exec_rdx4(c, in, 0, a0, a1, a2);
     case SPT35_OP_IRDX4:  return exec_rdx4(c, in, 1, a0, a1, a2);
     case SPT35_OP_RDX2:   return exec_rdx2(c, in, 0, a0, a1, a2);
     case SPT35_OP_IRDX2:  return exec_rdx2(c, in, 1, a0, a1, a2);
     case SPT35_OP_WIN:    return exec_win(c, in, a0, a1, a2);
-    case SPT35_OP_COPY:   return spt35_exec_copy(c, in, a0, a1);
+    case SPT35_OP_COPY:   return spt35_exec_copy(c, in, a0, a1, a2);
     case SPT35_OP_VMT:    return exec_vmt(c, in, a0, a1);
     case SPT35_OP_SCP:    return exec_scp_fir(c, in, 0, a0, a1, a2);
     case SPT35_OP_FIR:    return exec_scp_fir(c, in, 1, a0, a1, a2);
     case SPT35_OP_HIST:   return exec_hist(c, in, a0, a1);
-    case SPT35_OP_MAXS:   return exec_maxs(c, in, a0, a1);
+    case SPT35_OP_MAXS:   return exec_maxs(c, in, a0, a1, in_rpt, rpt_idx);
     case SPT35_OP_PDMA:   return spt35_exec_pdma(c, in, a0, a1);
     case SPT35_OP_SORT:
     case SPT35_OP_SORT2D: return exec_sort(c, in, a0, a1);
@@ -935,6 +983,11 @@ int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,
 
     switch (in->opcode) {
     case SPT35_OP_STOP:
+        if (c->active_thread != 0u) {
+            /* Sub-thread stop: rejoin main command sequencer at next instruction */
+            c->active_thread = 0u;
+            return 0;
+        }
         *stop_reason = SPT35_STOP_OK;
         return 0;
 
@@ -1021,11 +1074,15 @@ int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,
         int32_t bim = (int32_t)spt35_sext((rhs >> 24) & 0xFFFFFFULL, 24u);
         uint64_t flags = 0;
         if (are == bre) flags |= (1ULL << 0);
-        if (are <  bre) flags |= (1ULL << 1);
-        if (are >  bre) flags |= (1ULL << 2);
+        if (are <= bre) flags |= (1ULL << 1);
+        if (are <  bre) flags |= (1ULL << 2);
+        if (are >= bre) flags |= (1ULL << 3);
+        if (are >  bre) flags |= (1ULL << 4);
         if (aim == bim) flags |= (1ULL << 5);
-        if (aim <  bim) flags |= (1ULL << 6);
-        if (aim >  bim) flags |= (1ULL << 7);
+        if (aim <= bim) flags |= (1ULL << 6);
+        if (aim <  bim) flags |= (1ULL << 7);
+        if (aim >= bim) flags |= (1ULL << 8);
+        if (aim >  bim) flags |= (1ULL << 9);
         spt35_cell_write48(c, dst, flags);
         return 0;
     }
@@ -1039,11 +1096,11 @@ int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,
         uint32_t s1   = (uint32_t)spt35_bits(in, 31, 16);
         uint64_t fv   = c->wr[wr & 0x3Fu];
         if (mode) {
-            /* 3-way compare select: bit0/5=EQ(s2), bit1/6=LT(s1), bit2/7=GT(s3) */
+            /* 3-way compare select: bit0/5=EQ(s2), bit2/7=LT(s1), bit4/9=GT(s3) */
             unsigned sh = spt35_bits(in, 120, 120) ? 5u : 0u;
             uint32_t chosen = s2;
-            if ((fv >> (sh + 1u)) & 1ULL)      chosen = s1;
-            else if ((fv >> (sh + 2u)) & 1ULL) chosen = s3;
+            if ((fv >> (sh + 2u)) & 1ULL)      chosen = s1;
+            else if ((fv >> (sh + 4u)) & 1ULL) chosen = s3;
             spt35_cell_write48(c, dst, spt35_cell_read48(c, chosen));
         } else {
             unsigned bit = (unsigned)spt35_bits(in, 120, 117);
@@ -1092,16 +1149,19 @@ int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,
     case SPT35_OP_REPEAT: {
         c->rpt.active = 1;
         c->rpt.count  = (uint32_t)spt35_bits(in, 108, 96);
-        c->rpt.inc[0] = (int32_t)spt35_sext(spt35_bits(in, 59, 48), 12u);
-        c->rpt.inc[1] = (int32_t)spt35_sext(spt35_bits(in, 43, 32), 12u);
-        c->rpt.inc[2] = (int32_t)spt35_sext(spt35_bits(in, 27, 16), 12u);
-        c->rpt.inc[3] = (int32_t)spt35_sext(spt35_bits(in, 11, 0), 12u);
+        c->rpt.inc[0] = (int32_t)spt35_bits(in, 63, 48);
+        c->rpt.inc[1] = (int32_t)spt35_bits(in, 47, 32);
+        c->rpt.inc[2] = (int32_t)spt35_bits(in, 31, 16);
+        c->rpt.inc[3] = (int32_t)spt35_bits(in, 15, 0);
         return 0;
     }
 
     case SPT35_OP_SYNC:
     case SPT35_OP_WATCHDOG:
+        return 0;
+
     case SPT35_OP_THREAD:
+        c->active_thread = (uint8_t)spt35_bits(in, 3, 0);
         return 0;
 
     case SPT35_OP_EVT: {
@@ -1141,12 +1201,12 @@ int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,
             int32_t i0 = c->rpt.inc[0], i1 = c->rpt.inc[1], i2 = c->rpt.inc[2];
             c->rpt.active = 0;
             for (uint32_t r = 0; r < cnt; r++) {
-                int rc = exec_vector_op(c, in, (int32_t)r * i0, (int32_t)r * i1, (int32_t)r * i2);
+                int rc = exec_vector_op(c, in, (int32_t)r * i0, (int32_t)r * i1, (int32_t)r * i2, 1, r);
                 if (rc != 0) return rc;
             }
             return 0;
         }
-        return exec_vector_op(c, in, 0, 0, 0);
+        return exec_vector_op(c, in, 0, 0, 0, 0, 0u);
     }
     }
 }

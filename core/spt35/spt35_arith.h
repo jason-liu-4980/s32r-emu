@@ -58,6 +58,10 @@ int32_t spt35_vmt_mag(int32_t re, int32_t im);
 /* SPT 3.5 `vmt.sq1`: 12-bit normalized squaring + u6.8 log2 hardware ROM lookup. */
 uint16_t spt35_vmt_sq1_real(int32_t s);
 
+/* SPT 3.5 `vmt` stage 2 op=6: CORDIC vectoring-mode atan2(im, re) in Q3.20 radians.
+ * `iters` specifies CORDIC iteration count (1..24; 0 defaults to 20). */
+int32_t spt35_vmt_atan2_q20(int32_t re, int32_t im, unsigned iters);
+
 /* SPT 3.5 DIT Radix-4 stage (round 0 with optional windowing, rounds 1..4 with twiddles).
  * Operates on natural/digit-ordered N-point vectors using the unified Q24.2 (>>13 -> >>4)
  * silicon datapath. `inv` = 0 for forward FFT (rdx4), 1 for inverse FFT (irdx4).

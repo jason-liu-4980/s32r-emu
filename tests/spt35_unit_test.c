@@ -225,9 +225,38 @@ static void test_fmtb_exp_api_rehash_and_snapshot(void) {
     spt35_free(c);
 }
 
+static void test_vmt_atan2_q20(void) {
+    const double scale = (double)(1 << 20);
+    const double pi = 3.14159265358979323846;
+
+    /* Origin -> 0 */
+    assert(spt35_vmt_atan2_q20(0, 0, 20u) == 0);
+    /* Cardinal axes */
+    assert(spt35_vmt_atan2_q20(1000, 0, 20u) == 0);
+    assert(abs(spt35_vmt_atan2_q20(0, 1000, 20u) - (int32_t)llround(0.5 * pi * scale)) <= 1);
+    assert(abs(spt35_vmt_atan2_q20(0, -1000, 20u) - (int32_t)llround(-0.5 * pi * scale)) <= 1);
+    assert(abs(spt35_vmt_atan2_q20(-1000, 0, 20u) - (int32_t)llround(pi * scale)) <= 2);
+
+    /* All 4 quadrants (20-iter Q20 accuracy <= 2 LSB; 10-iter accuracy <= 2048 LSB) */
+    const int32_t pts[][2] = {
+        { 1000,  1000 }, { -1000,  1000 }, { -1000, -1000 }, { 1000, -1000 },
+        { 32767,  123 }, {  -123, 32767 }, { -9876, -4321 }, {    1,     1 },
+        {    -1,    2 }, {     7,   -13 },
+    };
+    for (size_t i = 0; i < sizeof(pts) / sizeof(pts[0]); i++) {
+        int32_t re = pts[i][0], im = pts[i][1];
+        int32_t ref = (int32_t)llround(atan2((double)im, (double)re) * scale);
+        int32_t g20 = spt35_vmt_atan2_q20(re, im, 20u);
+        int32_t g10 = spt35_vmt_atan2_q20(re, im, 10u);
+        assert(abs(g20 - ref) <= 2);
+        assert(abs(g10 - ref) <= 2048);
+    }
+}
+
 int main(void) {
     test_rha0_and_sat24();
     test_vmt_mag_and_sq1();
+    test_vmt_atan2_q20();
     test_rdx4_rdx2_fft64_and_cp4q();
     test_vm_lifecycle_hooks_and_snapshot();
     test_fmtb_exp_api_rehash_and_snapshot();

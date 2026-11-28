@@ -95,6 +95,60 @@ uint16_t spt35_vmt_sq1_real(int32_t s) {
     return (uint16_t)((e << 8) | (uint32_t)spt35_vmt_sq1_log2_lut256[t8]);
 }
 
+/* CORDIC atan(2^-k) table in Q24 radians: round(atan(2^-k) * 2^24) for k = 0..23. */
+static const int32_t CORDIC_ATAN_Q24[24] = {
+    13176795, 7778716, 4110060, 2086331, 1047214, 524117, 262123, 131069,
+       65536,   32768,   16384,    8192,    4096,   2048,   1024,    512,
+         256,     128,      64,      32,      16,      8,      4,      2,
+};
+
+int32_t spt35_vmt_atan2_q20(int32_t re, int32_t im, unsigned iters) {
+    if (re == 0 && im == 0)
+        return 0;
+    if (iters == 0u)
+        iters = 20u;
+    if (iters > 24u)
+        iters = 24u;
+
+    /* Fold into right half-plane (x >= 0) with exact Q24 +/-pi/2 offset */
+    static const int64_t PI_HALF_Q24 = 26353589LL; /* round((pi/2) * 2^24) */
+    int64_t x, y, z;
+    if (re < 0) {
+        if (im >= 0) {
+            x = (int64_t)im;
+            y = -(int64_t)re;
+            z = PI_HALF_Q24;
+        } else {
+            x = -(int64_t)im;
+            y = (int64_t)re;
+            z = -PI_HALF_Q24;
+        }
+    } else {
+        x = (int64_t)re;
+        y = (int64_t)im;
+        z = 0LL;
+    }
+
+    /* Upscale by 2^20 in int64_t so small integer inputs retain full 24-iter precision */
+    x <<= 20;
+    y <<= 20;
+
+    for (unsigned k = 0u; k < iters && y != 0; k++) {
+        int64_t dx = spt35_asr64(y, k);
+        int64_t dy = spt35_asr64(x, k);
+        if (y >= 0) {
+            x += dx;
+            y -= dy;
+            z += (int64_t)CORDIC_ATAN_Q24[k];
+        } else {
+            x -= dx;
+            y += dy;
+            z -= (int64_t)CORDIC_ATAN_Q24[k];
+        }
+    }
+    return spt35_sat24(spt35_rha0(z, 4u));
+}
+
 /*
  * SPT 3.5 DIT Radix-4 stage indexing:
  *

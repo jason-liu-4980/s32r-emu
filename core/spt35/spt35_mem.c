@@ -304,7 +304,7 @@ static inline void wr32_mode(uint8_t *p, uint32_t v, int be) {
 /* ---- COPY (opcode 0x25, all 22 subtypes) ---- */
 
 int spt35_exec_copy(spt35_core *c, const spt35_insn *in,
-                    int32_t src_adj, int32_t dst_adj) {
+                    int32_t src_adj, int32_t dst_adj, int32_t tw_adj) {
     unsigned ctype     = (unsigned)spt35_bits(in, 116, 112);
     unsigned rst_acc   = (unsigned)spt35_bits(in, 117, 117);
     unsigned pre       = (unsigned)spt35_bits(in, 119, 118);
@@ -322,6 +322,7 @@ int spt35_exec_copy(spt35_core *c, const spt35_insn *in,
         src_addr = (uint32_t)((iv >> 24) & 0xFFFFu);
         dst_addr = (uint32_t)(iv & 0xFFFFu);
     }
+    if (n == 0u) n = 8192u; /* RSDK MAX_VEC_SIZE = 0 encodes 8192 operands */
     src_addr = (uint32_t)((int32_t)src_addr + src_adj) & 0xFFFFu;
     dst_addr = (uint32_t)((int32_t)dst_addr + dst_adj) & 0xFFFFu;
     if (si == 0u) si = 1u;
@@ -355,25 +356,27 @@ int spt35_exec_copy(spt35_core *c, const spt35_insn *in,
     if (spt35_bank_ptrs(c, src_addr, &s_re, &s_im, &s_off, &s_cap) != 0)
         return -1;
 
-    /* Snapshot source to safely handle overlapping src/dst */
+    /* Snapshot source to safely handle overlapping src/dst (scat_gath builds its own snapshot) */
     int32_t *tmp_r = (int32_t *)malloc((size_t)(n ? n : 1u) * sizeof(int32_t));
     int32_t *tmp_i = (int32_t *)malloc((size_t)(n ? n : 1u) * sizeof(int32_t));
     if (!tmp_r || !tmp_i) {
         free(tmp_r); free(tmp_i);
         return -1;
     }
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t idx = spt35_vec_addr(s_off, i, si) & (s_cap - 1u);
-        int32_t vr = s_re[idx], vi = s_im[idx];
-        if (pre == 1u) { /* abs_abs */
-            vr = vr < 0 ? -vr : vr;
-            vi = vi < 0 ? -vi : vi;
-        } else if (pre == 2u) { /* abs_mag */
-            vr = spt35_vmt_mag(vr, vi);
-            vi = 0;
+    if (ctype != 21u) {
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t idx = spt35_vec_addr(s_off, i, si) & (s_cap - 1u);
+            int32_t vr = s_re[idx], vi = s_im[idx];
+            if (pre == 1u) { /* abs_abs */
+                vr = vr < 0 ? -vr : vr;
+                vi = vi < 0 ? -vi : vi;
+            } else if (pre == 2u) { /* abs_mag */
+                vr = spt35_vmt_mag(vr, vi);
+                vi = 0;
+            }
+            tmp_r[i] = vr;
+            tmp_i[i] = vi;
         }
-        tmp_r[i] = vr;
-        tmp_i[i] = vi;
     }
 
     switch (ctype) {
@@ -536,23 +539,49 @@ int spt35_exec_copy(spt35_core *c, const spt35_insn *in,
         }
         break;
 
-    case 21u: /* scat_gath: indirect gather using index list at blk_src/cp_mask */ {
-        uint32_t idx_base = (uint32_t)spt35_bits(in, 63, 48);
+    case 21u: /* scat_gath: 8-cell column gather/scatter via TRAM/ORAM (im=d_src_col, re=d_dst_col) */ {
+        uint32_t idx_base = (uint32_t)((int32_t)spt35_bits(in, 63, 48) + tw_adj) & 0xFFFFu;
         int32_t *i_re = NULL, *i_im = NULL;
         uint32_t i_off = 0, i_cap = 0;
         if (spt35_bank_ptrs(c, idx_base, &i_re, &i_im, &i_off, &i_cap) == 0) {
+            uint32_t n_cols = n >> 3;
+            int32_t *dst_cols = (int32_t *)malloc((size_t)(n_cols ? n_cols : 1u) * sizeof(int32_t));
+            if (!dst_cols) { free(tmp_r); free(tmp_i); return -1; }
+            int32_t cur_s = (int32_t)s_off;
+            int32_t cur_d = (int32_t)d_off;
+            for (uint32_t col = 0; col < n_cols; col++) {
+                uint32_t tidx = (i_off + col) & (i_cap - 1u);
+                cur_s += i_im[tidx] * 8;
+                cur_d += i_re[tidx] * 8;
+                dst_cols[col] = cur_d;
+                for (uint32_t sl = 0; sl < 8u; sl++) {
+                    uint32_t sidx = (uint32_t)(cur_s + (int32_t)sl) & (s_cap - 1u);
+                    int32_t vr = s_re[sidx], vi = s_im[sidx];
+                    if (pre == 1u) {
+                        vr = vr < 0 ? -vr : vr;
+                        vi = vi < 0 ? -vi : vi;
+                    } else if (pre == 2u) {
+                        vr = spt35_vmt_mag(vr, vi);
+                        vi = 0;
+                    }
+                    tmp_r[col * 8u + sl] = vr;
+                    tmp_i[col * 8u + sl] = vi;
+                }
+            }
+            for (uint32_t col = 0; col < n_cols; col++) {
+                for (uint32_t sl = 0; sl < 8u; sl++) {
+                    uint32_t didx = (uint32_t)(dst_cols[col] + (int32_t)sl) & (d_cap - 1u);
+                    d_re[didx] = tmp_r[col * 8u + sl];
+                    d_im[didx] = tmp_i[col * 8u + sl];
+                }
+            }
+            free(dst_cols);
+        } else {
             for (uint32_t i = 0; i < n; i++) {
-                uint32_t gidx = (uint32_t)i_re[(i_off + i) & (i_cap - 1u)];
-                uint32_t sidx = (s_off + gidx) & (s_cap - 1u);
+                uint32_t sidx = spt35_vec_addr(s_off, i, si) & (s_cap - 1u);
                 uint32_t didx = spt35_vec_addr(d_off, i, di) & (d_cap - 1u);
                 d_re[didx] = s_re[sidx];
                 d_im[didx] = s_im[sidx];
-            }
-        } else {
-            for (uint32_t i = 0; i < n; i++) {
-                uint32_t didx = spt35_vec_addr(d_off, i, di) & (d_cap - 1u);
-                d_re[didx] = tmp_r[i];
-                d_im[didx] = tmp_i[i];
             }
         }
         break;
@@ -577,13 +606,16 @@ static inline uint32_t beat_sys_addr(uint32_t base, uint32_t b,
     return base + (blk * (cont + skip) + rem) * 8u;
 }
 
-static inline uint32_t beat_or_idx(uint32_t base, uint32_t b, uint32_t per_beat,
-                                   uint32_t cont, uint32_t skip) {
+/* OPRAM skip/continuous counts 8-cell OPRAM columns (S32R41 RM PDMA). */
+static inline uint32_t pdma_or_cell_idx(uint32_t base, uint32_t lin_cell,
+                                        uint32_t cont, uint32_t skip) {
     if (skip == 0u)
-        return base + b * per_beat;
-    uint32_t blk = b / cont;
-    uint32_t rem = b % cont;
-    return base + (blk * (cont + skip) + rem) * per_beat;
+        return base + lin_cell;
+    uint32_t col = lin_cell >> 3;
+    uint32_t sl  = lin_cell & 7u;
+    uint32_t blk = col / cont;
+    uint32_t rem = col % cont;
+    return base + ((blk * (cont + skip) + rem) << 3) + sl;
 }
 
 int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
@@ -638,63 +670,57 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
             xfer_bytes += 8u;
 
             if (pack == 0u) { /* .16cmplx: 2 complex per 8B beat */
-                uint32_t oi = beat_or_idx(o_off, b, 2u, or_cont, or_skip);
                 for (uint32_t k = 0; k < 2u; k++) {
                     uint16_t im_u = rd16_mode(beat + k * 4u, be);
                     uint16_t re_u = rd16_mode(beat + k * 4u + 2u, be);
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 2u + k, or_cont, or_skip) & (o_cap - 1u);
                     o_im[idx] = se ? (int32_t)(int16_t)im_u : (int32_t)im_u;
                     o_re[idx] = se ? (int32_t)(int16_t)re_u : (int32_t)re_u;
                 }
             } else if (pack == 5u) { /* .16swap: 2 swapped pairs (re, im) */
-                uint32_t oi = beat_or_idx(o_off, b, 2u, or_cont, or_skip);
                 for (uint32_t k = 0; k < 2u; k++) {
                     uint16_t re_u = rd16_mode(beat + k * 4u, be);
                     uint16_t im_u = rd16_mode(beat + k * 4u + 2u, be);
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 2u + k, or_cont, or_skip) & (o_cap - 1u);
                     o_re[idx] = se ? (int32_t)(int16_t)re_u : (int32_t)re_u;
                     o_im[idx] = se ? (int32_t)(int16_t)im_u : (int32_t)im_u;
                 }
             } else if (pack == 3u) { /* .16real: 4 real int16 per 8B beat */
-                uint32_t oi = beat_or_idx(o_off, b, 4u, or_cont, or_skip);
                 for (uint32_t k = 0; k < 4u; k++) {
                     uint16_t v = rd16_mode(beat + k * 2u, be);
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 4u + k, or_cont, or_skip) & (o_cap - 1u);
                     o_re[idx] = se ? (int32_t)(int16_t)v : (int32_t)v;
                     o_im[idx] = 0;
                 }
             } else if (pack == 2u) { /* .24real: 2 32-bit real per 8B beat */
-                uint32_t oi = beat_or_idx(o_off, b, 2u, or_cont, or_skip);
                 for (uint32_t k = 0; k < 2u; k++) {
                     uint32_t v = rd32_mode(beat + k * 4u, be);
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 2u + k, or_cont, or_skip) & (o_cap - 1u);
                     o_re[idx] = se ? (int32_t)spt35_sext(v & 0xFFFFFFu, 24u)
                                    : (int32_t)(v & 0xFFFFFFu);
                     o_im[idx] = 0;
                 }
             } else if (pack == 1u) { /* .24cmplx: 1 complex (im32, re32) per 8B beat */
-                uint32_t idx = beat_or_idx(o_off, b, 1u, or_cont, or_skip) & (o_cap - 1u);
+                uint32_t idx = pdma_or_cell_idx(o_off, b, or_cont, or_skip) & (o_cap - 1u);
                 uint32_t im_u = rd32_mode(beat, be);
                 uint32_t re_u = rd32_mode(beat + 4u, be);
                 o_im[idx] = se ? (int32_t)spt35_sext(im_u & 0xFFFFFFu, 24u) : (int32_t)(im_u & 0xFFFFFFu);
                 o_re[idx] = se ? (int32_t)spt35_sext(re_u & 0xFFFFFFu, 24u) : (int32_t)(re_u & 0xFFFFFFu);
             } else if (pack == 16u || pack == 17u) { /* CP4D / CP4Q: 4 complex 24b per 8B beat */
-                uint32_t oi = beat_or_idx(o_off, b, 4u, or_cont, or_skip);
                 uint64_t w = ((uint64_t)rd32_mode(beat, be) << 32) | (uint64_t)rd32_mode(beat + 4u, be);
                 unsigned sh = (unsigned)((w >> 56) & 0x1Fu);
                 for (uint32_t k = 0; k < 4u; k++) {
                     int32_t im_m = (int32_t)spt35_sext((w >> (k * 14u + 7u)) & 0x7Fu, 7u);
                     int32_t re_m = (int32_t)spt35_sext((w >> (k * 14u)) & 0x7Fu, 7u);
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 4u + k, or_cont, or_skip) & (o_cap - 1u);
                     o_re[idx] = spt35_sat24((int64_t)re_m << sh);
                     o_im[idx] = spt35_sat24((int64_t)im_m << sh);
                 }
             } else if (pack == 19u || pack == 24u || pack == 25u) { /* CP4Q_FMTB / CP16_FMTB */
-                uint32_t oi = beat_or_idx(o_off, b, 8u, or_cont, or_skip);
                 int32_t r8[8], i8[8];
                 spt35_cp4q_fmtb_decode(beat, fmtb_get(c, saddr), r8, i8);
                 for (uint32_t k = 0; k < 8u; k++) {
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 8u + k, or_cont, or_skip) & (o_cap - 1u);
                     o_re[idx] = r8[k];
                     o_im[idx] = i8[k];
                 }
@@ -708,9 +734,8 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
         if (pack == 0u || pack == 5u) { /* .16cmplx / .16swap: 2 cells per 8B beat */
             uint32_t n_beats = (n_cells + 1u) >> 1;
             for (uint32_t b = 0; b < n_beats; b++) {
-                uint32_t oi = beat_or_idx(o_off, b, 2u, or_cont, or_skip);
                 for (uint32_t k = 0; k < 2u; k++) {
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 2u + k, or_cont, or_skip) & (o_cap - 1u);
                     int32_t rv = o_re[idx], iv = o_im[idx];
                     uint16_t re_u, im_u;
                     if (se) {
@@ -737,9 +762,8 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
         } else if (pack == 3u) { /* .16real: 4 cells per 8B beat */
             uint32_t n_beats = (n_cells + 3u) >> 2;
             for (uint32_t b = 0; b < n_beats; b++) {
-                uint32_t oi = beat_or_idx(o_off, b, 4u, or_cont, or_skip);
                 for (uint32_t k = 0; k < 4u; k++) {
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 4u + k, or_cont, or_skip) & (o_cap - 1u);
                     uint16_t v = (uint16_t)(o_re[idx] & 0xFFFF);
                     wr16_mode(beat + k * 2u, v, be);
                 }
@@ -751,9 +775,8 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
         } else if (pack == 2u) { /* .24real: 2 cells per 8B beat */
             uint32_t n_beats = (n_cells + 1u) >> 1;
             for (uint32_t b = 0; b < n_beats; b++) {
-                uint32_t oi = beat_or_idx(o_off, b, 2u, or_cont, or_skip);
                 for (uint32_t k = 0; k < 2u; k++) {
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 2u + k, or_cont, or_skip) & (o_cap - 1u);
                     uint32_t v = se ? (uint32_t)o_re[idx] : ((uint32_t)o_re[idx] & 0xFFFFFFu);
                     wr32_mode(beat + k * 4u, v, be);
                 }
@@ -764,7 +787,7 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
             }
         } else if (pack == 1u) { /* .24cmplx: 1 cell per 8B beat */
             for (uint32_t b = 0; b < n_cells; b++) {
-                uint32_t idx = beat_or_idx(o_off, b, 1u, or_cont, or_skip) & (o_cap - 1u);
+                uint32_t idx = pdma_or_cell_idx(o_off, b, or_cont, or_skip) & (o_cap - 1u);
                 wr32_mode(beat,      (uint32_t)o_im[idx], be);
                 wr32_mode(beat + 4u, (uint32_t)o_re[idx], be);
                 uint32_t saddr = beat_sys_addr(sys_base, b, sys_cont, sys_skip);
@@ -775,11 +798,10 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
         } else if (pack == 16u || pack == 17u) { /* CP4D / CP4Q: 4 complex 24b -> 1 8B beat */
             uint32_t n_beats = (n_cells + 3u) >> 2;
             for (uint32_t b = 0; b < n_beats; b++) {
-                uint32_t oi = beat_or_idx(o_off, b, 4u, or_cont, or_skip);
                 int32_t r4[4], i4[4];
                 int32_t peak = 0;
                 for (uint32_t k = 0; k < 4u; k++) {
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 4u + k, or_cont, or_skip) & (o_cap - 1u);
                     r4[k] = o_re[idx];
                     i4[k] = o_im[idx];
                     int32_t ar = r4[k] < 0 ? -r4[k] : r4[k];
@@ -810,10 +832,9 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
         } else if (pack == 19u || pack == 24u || pack == 25u) { /* CP4Q_FMTB / CP16_FMTB */
             uint32_t n_beats = n_cells >> 3;
             for (uint32_t b = 0; b < n_beats; b++) {
-                uint32_t oi = beat_or_idx(o_off, b, 8u, or_cont, or_skip);
                 int32_t r8[8], i8[8];
                 for (uint32_t k = 0; k < 8u; k++) {
-                    uint32_t idx = (oi + k) & (o_cap - 1u);
+                    uint32_t idx = pdma_or_cell_idx(o_off, b * 8u + k, or_cont, or_skip) & (o_cap - 1u);
                     r8[k] = o_re[idx];
                     i8[k] = o_im[idx];
                 }

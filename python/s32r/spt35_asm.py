@@ -477,10 +477,10 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
     if mn == "repeat":
         w = _put_bits(w, 127, 122, 0x0F)
         w = _put_bits(w, 108, 96, ev(args[0]))
-        if len(args) > 1: w = _put_bits(w, 59, 48, ev(args[1]))
-        if len(args) > 2: w = _put_bits(w, 43, 32, ev(args[2]))
-        if len(args) > 3: w = _put_bits(w, 27, 16, ev(args[3]))
-        if len(args) > 4: w = _put_bits(w, 11, 0,  ev(args[4]))
+        if len(args) > 1: w = _put_bits(w, 63, 48, ev(args[1]))
+        if len(args) > 2: w = _put_bits(w, 47, 32, ev(args[2]))
+        if len(args) > 3: w = _put_bits(w, 31, 16, ev(args[3]))
+        if len(args) > 4: w = _put_bits(w, 15, 0,  ev(args[4]))
         return w
 
     if mn == "evt":
@@ -707,7 +707,9 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         elif ".wr_off_sq2s2" in fset or ".off_sq2s2" in fset: s2 = 2
         elif ".imm_off_sq2s2" in fset or ".imm_off_sqs2" in fset: s2 = 3
         elif ".vec_sq2s2" in fset: s2 = 4
-        elif ".vec_sub_sq2s2" in fset: s2 = 6
+        elif ".vec_shift_sq2s2" in fset: s2 = 5
+        elif ".atan2_sq2s2" in fset: s2 = 6
+        elif ".vec_sub_sq2s2" in fset: s2 = 7
         w = _put_bits(w, 116, 114, s2)
         s3 = 1 if ".sum_sq2s3" in fset else 0
         w = _put_bits(w, 113, 113, s3)
@@ -720,7 +722,7 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
         # Head tokens before the first comma may carry s2 WR/imm (and optionally s3 WR)
         tail_min = 4 if ind else 5
         idx = 0
-        if s2 in (1, 2, 3, 4, 6) and len(args) > tail_min:
+        if s2 in (1, 2, 3, 4, 5, 6, 7) and len(args) > tail_min:
             w = _put_bits(w, 15, 0, ev(args[0]))
             idx = 1
             if len(args) - idx > tail_min:
@@ -752,7 +754,7 @@ def _encode_insn(stmt: str, pc: int, syms: Mapping[str, int]) -> int:
                 sh = v
         w = _put_bits(w, 6, 4, sh)
         taps = ev(args[0])
-        w = _put_bits(w, 115, 112, max(taps - 1, 0))
+        w = _put_bits(w, 115, 112, taps & 0xF)
         w = _put_bits(w, 108, 96, ev(args[1]))
         w = _put_bits(w, 95, 80, ev(args[2]))
         if not ind:

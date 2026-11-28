@@ -193,11 +193,11 @@ int spt35_format_insn(uint32_t va, const spt35_insn *in, char *buf, size_t len) 
 
     case SPT35_OP_REPEAT: {
         unsigned cnt = (unsigned)spt35_bits(in, 108, 96);
-        int32_t i0 = (int32_t)spt35_sext(spt35_bits(in, 59, 48), 12);
-        int32_t i1 = (int32_t)spt35_sext(spt35_bits(in, 43, 32), 12);
-        int32_t i2 = (int32_t)spt35_sext(spt35_bits(in, 27, 16), 12);
-        int32_t i3 = (int32_t)spt35_sext(spt35_bits(in, 11, 0), 12);
-        return snprintf(buf, len, "repeat %u, %d, %d, %d, %d", cnt, i0, i1, i2, i3);
+        unsigned i0  = (unsigned)spt35_bits(in, 63, 48);
+        unsigned i1  = (unsigned)spt35_bits(in, 47, 32);
+        unsigned i2  = (unsigned)spt35_bits(in, 31, 16);
+        unsigned i3  = (unsigned)spt35_bits(in, 15, 0);
+        return snprintf(buf, len, "repeat %u, %u, %u, %u, %u", cnt, i0, i1, i2, i3);
     }
 
     case SPT35_OP_EVT: {
@@ -297,7 +297,7 @@ int spt35_format_insn(uint32_t va, const spt35_insn *in, char *buf, size_t len) 
 
     case SPT35_OP_VMT: {
         static const char *const s1n[4] = { "no_sq2s1", "abs", "mag", "conj" };
-        static const char *const s2n[8] = { "no_sq2s2", "shift", "wr_off", "imm_off", "vec", "rsv5", "rsv6", "rsv7" };
+        static const char *const s2n[8] = { "no_sq2s2", "shift", "wr_off", "imm_off", "vec", "vec_shift", "atan2", "vec_sub" };
         unsigned sq1 = (unsigned)spt35_bits(in, 119, 119);
         unsigned s1  = (unsigned)spt35_bits(in, 118, 117);
         unsigned s2  = (unsigned)spt35_bits(in, 116, 114);
@@ -317,14 +317,17 @@ int spt35_format_insn(uint32_t va, const spt35_insn *in, char *buf, size_t len) 
     }
 
     case SPT35_OP_SCP:
-    case SPT35_OP_FIR:
+    case SPT35_OP_FIR: {
+        unsigned taps = (unsigned)spt35_bits(in, 115, 112);
+        if (taps == 0u) taps = 16u;
         return snprintf(buf, len, "%s %s .taps%u, %u, 0x%04x, 0x%04x, 0x%04x",
                         mn, spt35_bits(in, 121, 121) ? ".cmplx" : ".real",
-                        (unsigned)spt35_bits(in, 115, 112) + 1u,
+                        taps,
                         (unsigned)spt35_bits(in, 108, 96),
                         (unsigned)spt35_bits(in, 95, 80),
                         (unsigned)spt35_bits(in, 79, 64),
                         (unsigned)spt35_bits(in, 63, 48));
+    }
 
     case SPT35_OP_HIST: {
         static const char *const hm[4] = { ".read_store", ".read", ".acc", ".store" };

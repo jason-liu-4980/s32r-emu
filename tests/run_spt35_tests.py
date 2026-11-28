@@ -187,6 +187,216 @@ class TestSpt35Vm(unittest.TestCase):
         finally:
             tmp.unlink(missing_ok=True)
 
+    def test_cmp_10bit_flags_and_sel_3way(self):
+        """Verify NXP silicon 10-bit CMP layout {EQ,LE,LT,GE,GT}x2 and 3-way SEL."""
+        src = """
+            /* Real: 5 vs 10 -> LT(bit2), LE(bit1); Imag: 20 vs 10 -> GT(bit9), GE(bit8) */
+            set #0x000014000005, WR_1
+            set #0x00000A00000A, WR_2
+            cmp WR_1, WR_2, WR_3
+
+            /* Equal both lanes: 7 vs 7 -> EQ(0,5), LE(1,6), GE(3,8) */
+            set #0x000007000007, WR_4
+            cmp WR_4, WR_4, WR_5
+
+            /* 3-way SEL .re: s1=WR_10 (LT), s2=WR_11 (EQ), s3=WR_12 (GT) */
+            set #0x111, WR_10
+            set #0x222, WR_11
+            set #0x333, WR_12
+            sel .re WR_3, WR_10, WR_11, WR_12, WR_13
+            sel .im WR_3, WR_10, WR_11, WR_12, WR_14
+            sel .re WR_5, WR_10, WR_11, WR_12, WR_15
+
+            /* Conditional jumps on bit2 (LT), bit4 (GT), bit9 (GT_im) */
+            set #0, WR_20
+            jump .bit2, WR_3, hit_lt
+            stop
+        hit_lt:
+            add .noshift .mod24 WR_20, #1, WR_20
+            jump .bit4, WR_3, bad_gt
+            jump .bit9, WR_3, hit_im_gt
+        bad_gt:
+            set #0xDEAD, WR_20
+            stop
+        hit_im_gt:
+            add .noshift .mod24 WR_20, #2, WR_20
+            stop
+        """
+        with Spt35Vm() as vm:
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # bit1(LE)=2, bit2(LT)=4, bit8(GE_im)=256, bit9(GT_im)=512
+            self.assertEqual(vm.get_wr(3), (1 << 1) | (1 << 2) | (1 << 8) | (1 << 9))
+            # EQ(0,5) | LE(1,6) | GE(3,8)
+            self.assertEqual(vm.get_wr(5), (1 << 0) | (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 8))
+            self.assertEqual(vm.get_wr(13), 0x111)  # re LT -> s1
+            self.assertEqual(vm.get_wr(14), 0x333)  # im GT -> s3
+            self.assertEqual(vm.get_wr(15), 0x222)  # re EQ -> s2
+            self.assertEqual(vm.get_wr(20), 3)
+
+    def test_copy_partial_keep_orig_vs_reset_values(self):
+        """Verify NXP spt3.0-GM.adl bit111 polarity: 0=.keep_orig, 1=.reset_values."""
+        src = """
+            copy.partial_r2i .keep_orig,    4, OR_0_0_0, OR_1_0_0, 1, 1
+            copy.partial_r2i .reset_values, 4, OR_0_0_0, OR_2_0_0, 1, 1
+            stop
+        """
+        with Spt35Vm() as vm:
+            vm.oram_re[0:4] = [10, 20, 30, 40]
+            vm.oram_re[0x1000 : 0x1004] = [100, 200, 300, 400]
+            vm.oram_re[0x2000 : 0x2004] = [100, 200, 300, 400]
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # .keep_orig preserves dst.re
+            self.assertEqual(vm.oram_re[0x1000 : 0x1004].tolist(), [100, 200, 300, 400])
+            self.assertEqual(vm.oram_im[0x1000 : 0x1004].tolist(), [10, 20, 30, 40])
+            # .reset_values clears dst.re to 0
+            self.assertEqual(vm.oram_re[0x2000 : 0x2004].tolist(), [0, 0, 0, 0])
+            self.assertEqual(vm.oram_im[0x2000 : 0x2004].tolist(), [10, 20, 30, 40])
+
+    def test_scp_direct_taps_and_n0_8192(self):
+        """Verify direct 4-bit taps encoding (8 taps -> 8, not 9) and n==0 -> 8192."""
+        src = """
+            scp .real .coef_re .nosft 8, 16, OR_0_0_0, OR_1_0_0, 1, 1, TR_0_0_0
+            scp .real .coef_re .nosft 8, 0,  OR_2_0_0, OR_4_0_0, 1, 1, TR_0_0_0
+            stop
+        """
+        with Spt35Vm() as vm:
+            vm.tram_re[0:8] = 0x4000  # 0.5 in Q15 -> sum(8 taps) * 0.5 / 8 = sum / 16
+            vm.oram_re[0:8] = 160
+            vm.oram_re[8:16] = 320
+            vm.oram_re[0x2000 : 0x4000] = 32  # 8192 cells -> 1024 outputs
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            self.assertEqual(int(vm.oram_re[0x1000]), 80)
+            self.assertEqual(int(vm.oram_re[0x1001]), 160)
+            self.assertTrue(np.all(vm.oram_re[0x4000 : 0x4400] == 16))
+            self.assertEqual(int(vm.oram_re[0x4400]), 0)
+
+    def test_vmt_vec_shift_and_atan2(self):
+        """Verify VMT s2=5 (per-element vector shift) and s2=6 (CORDIC atan2 Q20)."""
+        src = """
+            vmt.vec_shift_sq2s2 .cmplx .no_rst .in_48 .op_off .no_sq2s1 TR_0_0_0 .no_sq2s3, 4, OR_0_0_0, OR_1_0_0, 1, 1
+            vmt.atan2_sq2s2     .cmplx .no_rst .in_48 .op_off .no_sq2s1 20       .no_sq2s3, 4, OR_2_0_0, OR_3_0_0, 1, 1
+            stop
+        """
+        with Spt35Vm() as vm:
+            vm.oram_re[0:4] = [100, 100, -100, 100]
+            vm.oram_im[0:4] = [40, -40, 40, 0]
+            vm.tram_re[0:4] = [2, -2, -1, 0]  # <<2, >>2, >>1, <<0
+            vm.oram_re[0x2000 : 0x2004] = [1000, 0, -1000, 1000]
+            vm.oram_im[0x2000 : 0x2004] = [1000, 1000, 0, -1000]
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            self.assertEqual(vm.oram_re[0x1000 : 0x1004].tolist(), [400, 25, -50, 100])
+            self.assertEqual(vm.oram_im[0x1000 : 0x1004].tolist(), [160, -10, 20, 0])
+            # atan2 Q20: +pi/4, +pi/2, +pi, -pi/4
+            expected_rad = [np.pi / 4, np.pi / 2, np.pi, -np.pi / 4]
+            for k, rad in enumerate(expected_rad):
+                got = int(vm.oram_re[0x3000 + k])
+                ref = int(round(rad * (1 << 20)))
+                self.assertLessEqual(abs(got - ref), 2)
+                self.assertEqual(int(vm.oram_im[0x3000 + k]), 0)
+
+    def test_copy_n0_scat_gath_repeat_unsigned16_and_pdma_or_col_skip(self):
+        """Verify COPY n==0->8192, 8-cell column scat_gath, unsigned 16-bit REPEAT, and PDMA OPRAM column skip."""
+        src = """
+            .set SYS, 0x33C50000
+            /* COPY n==0 encodes 8192 cells (2 full banks: OR_0..OR_1 -> OR_2..OR_3) */
+            copy.simple 0, OR_0_0_0, OR_2_0_0, 1, 1
+            /* Unsigned 16-bit REPEAT (+0x800 = +2048 cells/iter, 2 iters: OR_0 -> OR_6) */
+            repeat 2, 0x800, 0x800, 0, 0
+            copy.simple 2048, OR_0_0_0, OR_6_0_0, 1, 1
+            /* scat_gath: 3 columns (n=24) using delta table at TR_0_0_0 */
+            copy.scat_gath 24, OR_0_0_0, OR_4_0_0, 0, 0, TR_0_0_0
+            /* PDMA sys2or .16cmplx with o_cont=1 col, o_skip=1 col (writes cols 0 and 2 of OR_5) */
+            pdma .signext .16cmplx .sysram2opram .sync, 8, SYS, OR_5_0_0, 1, 1, 0, 1
+            stop
+        """
+        with Spt35Vm(sysram_be=False) as vm:
+            vm.oram_re[0:8192] = np.arange(8192, dtype=np.int32)
+            # Gather src cols [5, 2, 7] -> dst cols [0, 1, 3] via deltas im=[+5,-3,+5], re=[0,+1,+2]
+            vm.tram_im[0:3] = [5, -3, 5]
+            vm.tram_re[0:3] = [0, 1, 2]
+            # 8 beats of .16cmplx = 16 complex samples = 2 columns of 8 cells
+            raw = np.zeros(32, dtype=np.int16)
+            for k in range(16):
+                raw[2 * k] = -(k + 1)      # im
+                raw[2 * k + 1] = 100 + k   # re
+            vm.bus.write(0x33C50000, raw.tobytes())
+
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # Unsigned 0x800 repeat copied 4096 cells to OR_6
+            self.assertTrue(np.array_equal(vm.oram_re[0x6000 : 0x7000], np.arange(4096, dtype=np.int32)))
+            # n==0 copied 8192 cells to OR_2..OR_3
+            self.assertTrue(np.array_equal(vm.oram_re[0x2000 : 0x4000], np.arange(8192, dtype=np.int32)))
+            # scat_gath moved 8-cell cols 5->0, 2->1, 7->3 of OR_4
+            self.assertEqual(vm.oram_re[0x4000 : 0x4008].tolist(), list(range(40, 48)))
+            self.assertEqual(vm.oram_re[0x4008 : 0x4010].tolist(), list(range(16, 24)))
+            self.assertEqual(vm.oram_re[0x4010 : 0x4018].tolist(), [0] * 8)
+            self.assertEqual(vm.oram_re[0x4018 : 0x4020].tolist(), list(range(56, 64)))
+            # PDMA o_cont=1, o_skip=1 wrote col 0 (0x5000..0x5007) and col 2 (0x5010..0x5017), skipping col 1
+            self.assertEqual(vm.oram_re[0x5000 : 0x5008].tolist(), list(range(100, 108)))
+            self.assertEqual(vm.oram_re[0x5008 : 0x5010].tolist(), [0] * 8)
+            self.assertEqual(vm.oram_re[0x5010 : 0x5018].tolist(), list(range(108, 116)))
+
+    def test_thread_fork_join_inside_loop(self):
+        """Verify sub-thread `thread N ... stop` rejoins main sequencer while main `stop` halts."""
+        src = """
+            set #0, WR_1
+            set #0, WR_2
+            loop #3
+                thread 1
+                    add .noshift .mod24 WR_1, #10, WR_1
+                    stop
+                thread 2
+                    add .noshift .mod24 WR_2, #1, WR_2
+                    cmp WR_2, #2, WR_3
+                    jump .bit0, WR_3, t2_done
+                    add .noshift .mod24 WR_2, #100, WR_2
+                t2_done:
+                    stop
+                add .noshift .mod24 WR_1, #1, WR_1
+            next
+            stop
+        """
+        with Spt35Vm() as vm:
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # 3 iterations: WR_1 += (10+1)*3 = 33; WR_2: iter1 -> 1+100=101, iter2 -> 102+100=202, iter3 -> 203+100=303
+            self.assertEqual(vm.get_wr(1), 33)
+            self.assertEqual(vm.get_wr(2), 303)
+
+    def test_repeat_maxs_gm_packs_consecutive_cells(self):
+        """Verify REPEAT + MAXS.GM packs consecutive scalar outputs across slices
+        for both a1=1 (RSDK) and a1=8 (MEM_SLICES, column-stride style)."""
+        src = """
+            repeat 10, 8, 8, 0, 0
+            maxs.gm .real .no_preproc .in_24real, 8, OR_0_0_0, OR_1_0_0, 1, 1
+            repeat 10, 8, 1, 0, 0
+            maxs.gm .real .no_preproc .in_24real, 8, OR_0_0_0, OR_2_0_0, 1, 1
+            stop
+        """
+        with Spt35Vm() as vm:
+            for g in range(10):
+                for s in range(8):
+                    vm.oram_re[g * 8 + s] = g * 100 + ((s + g) % 8)
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            exp = [g * 100 + 7 for g in range(10)]
+            self.assertEqual(vm.oram_re[0x1000 : 0x100A].tolist(), exp)
+            self.assertEqual(vm.oram_re[0x2000 : 0x200A].tolist(), exp)
+            # Ensure cells beyond the 10 packed outputs were not overwritten
+            self.assertEqual(vm.oram_re[0x100A : 0x1020].tolist(), [0] * 22)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
