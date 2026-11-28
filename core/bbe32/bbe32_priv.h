@@ -381,13 +381,15 @@ struct bbe32_core {
     bbe32_page   *pages[BBE32_PAGE_BUCKETS];
     size_t        page_cnt;
 
-    /* Debug hooks, write watchpoints, trace */
+    /* Debug hooks, write watchpoints, trace, CRLU write observer */
     bbe32_hook_entry  hooks[BBE32_MAX_HOOKS];
     size_t            hook_cnt;
     bbe32_watch_entry watches[BBE32_MAX_WATCHES];
     size_t            watch_cnt;
     bbe32_trace_fn    trace_fn;
     void             *trace_opaque;
+    bbe32_crlu_cb_fn  crlu_cb;
+    void             *crlu_opaque;
 
     /* Direct-mapped predecoded FLIX bundle cache */
     bbe32_bundle cache[BBE32_BUNDLE_CACHE_SZ];

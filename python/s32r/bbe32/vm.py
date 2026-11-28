@@ -108,6 +108,7 @@ class Bbe32Vm:
         self.trace = trace
         self.trace_log: list[str] = []
         self._trace_cb: Callable[["Bbe32Vm", int], None] | None = None
+        self._crlu_cb: Callable[[int, int], None] | None = None
         self._pc_hooks: dict[int, Callable[["Bbe32Vm"], bool | None]] = {}
         self._watches: list[tuple[int, int, Callable[[int, int], None]]] = []
         self._stats: Counter[str] = Counter()
@@ -191,6 +192,10 @@ class Bbe32Vm:
             py_st.vb[i] = self._native.get_vb(i)
         for key in list(c_state.oram.keys()):
             py_st.oram[key] = c_state.oram[key]
+        for reg_id, val in c_state.crlu.items():
+            py_st.crlu[reg_id] = val
+        for widx, lanes in c_state.spt_wregs.items():
+            py_st.spt_wregs[widx] = list(lanes)
 
         py_mem = Memory(strict=self._strict_mem, bus=self.bus)
         if self.bus is None:
@@ -312,6 +317,15 @@ class Bbe32Vm:
         if self._using_c:
             self._sync_native_trace()
 
+    def watch_crlu(self, fn: Callable[[int, int], None] | None) -> None:
+        """Register (or clear with `None`) a callback `fn(reg_id, val)` fired on `bbx_scrlu` commits.
+
+        Host writes via `vm.state.crlu[reg_id] = val` do not trigger the callback.
+        """
+        self._crlu_cb = fn
+        if self._using_c and self._native is not None:
+            self._native.set_crlu_cb(fn)
+
     def disasm_at(self, addr: int) -> str:
         """Disassemble the instruction or FLIX bundle at `addr` (mirrors `C6xVm`/`Spt35Vm.disasm_at`)."""
         addr &= 0xFFFFFFFF
@@ -423,7 +437,7 @@ class Bbe32Vm:
             kind, msg = tx.trap
             raise Bbe32Trap(kind, msg, pc=pc)
 
-        tx.commit(self.state, self.mem, insn.next_pc)
+        tx.commit(self.state, self.mem, insn.next_pc, crlu_cb=self._crlu_cb)
         return insn
 
     def run_until(self, stop_pcs: set[int] | int, *, max_steps: int = 2_000_000) -> RunResult:

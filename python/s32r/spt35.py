@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Sequence
 from enum import IntEnum
 from pathlib import Path
 from typing import Callable, Mapping
@@ -103,6 +104,12 @@ def _load_libspt35() -> ctypes.CDLL:
     lib.spt35_tram_im_ptr.restype = i32p
     lib.spt35_disasm_at.argtypes = [vp, u32, ctypes.c_char_p, ctypes.c_size_t]
     lib.spt35_disasm_at.restype = ctypes.c_int
+    lib.spt35_get_fmtb_exp.argtypes = [vp, u32]
+    lib.spt35_get_fmtb_exp.restype = ctypes.c_uint8
+    lib.spt35_get_fmtb_exps.argtypes = [vp, u32, ctypes.c_size_t, u32, u8p]
+    lib.spt35_set_fmtb_exp.argtypes = [vp, u32, ctypes.c_uint8]
+    lib.spt35_set_fmtb_exps.argtypes = [vp, u32, ctypes.c_size_t, u32, u8p]
+    lib.spt35_clear_fmtb_exp.argtypes = [vp]
     lib.spt35_get_stats.argtypes = [vp, ctypes.POINTER(Spt35StatsC)]
     lib.spt35_save.argtypes = [vp, u8p]
     lib.spt35_save.restype = ctypes.c_size_t
@@ -280,6 +287,39 @@ class Spt35Vm:
         if rc < 0:
             raise RuntimeError(f"Failed to disassemble at 0x{addr:08x}")
         return buf.value.decode("utf-8")
+
+    def get_fmtb_exp(self, addr: int) -> int:
+        """Query the CP4Q_FMTB / CP16_FMTB sideband block exponent recorded at SysRAM `addr`."""
+        return int(self._lib.spt35_get_fmtb_exp(self._core, addr & 0xFFFFFFFF))
+
+    def get_fmtb_exps(self, base_addr: int, n_beats: int, stride: int = 8) -> bytes:
+        """Batch-query `n_beats` CP4Q_FMTB sideband block exponents starting at `base_addr`."""
+        if n_beats <= 0:
+            return b""
+        buf = (ctypes.c_uint8 * n_beats)()
+        self._lib.spt35_get_fmtb_exps(self._core, base_addr & 0xFFFFFFFF, n_beats, stride & 0xFFFFFFFF, buf)
+        return bytes(buf)
+
+    def set_fmtb_exp(self, addr: int, exp: int) -> None:
+        """Record a CP4Q_FMTB / CP16_FMTB sideband block exponent for SysRAM `addr`."""
+        self._lib.spt35_set_fmtb_exp(self._core, addr & 0xFFFFFFFF, exp & 0xFF)
+
+    def set_fmtb_exps(
+        self,
+        base_addr: int,
+        exps: bytes | bytearray | memoryview | Sequence[int],
+        stride: int = 8,
+    ) -> None:
+        """Batch-set CP4Q_FMTB sideband block exponents starting at `base_addr`."""
+        raw = bytes(exps)
+        if not raw:
+            return
+        buf = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
+        self._lib.spt35_set_fmtb_exps(self._core, base_addr & 0xFFFFFFFF, len(raw), stride & 0xFFFFFFFF, buf)
+
+    def clear_fmtb_exp(self) -> None:
+        """Clear all recorded CP4Q_FMTB / CP16_FMTB sideband block exponents."""
+        self._lib.spt35_clear_fmtb_exp(self._core)
 
     def stats(self) -> dict[str, int]:
         st = Spt35StatsC()

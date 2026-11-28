@@ -195,11 +195,135 @@ static void test_oram_and_queues(void) {
     bbe32_free(c);
 }
 
+typedef struct {
+    uint32_t ids[8];
+    uint32_t vals[8];
+    uint32_t pcs[8];
+    int      n;
+    uint32_t reply_reg;
+    uint32_t reply_val;
+} crlu_log;
+
+static void on_crlu_write(bbe32_core *c, void *opaque, uint32_t reg_id, uint32_t val) {
+    crlu_log *log = (crlu_log *)opaque;
+    if (log->n < 8) {
+        log->ids[log->n]  = reg_id;
+        log->vals[log->n] = val;
+        log->pcs[log->n]  = bbe32_get_pc(c);
+        log->n++;
+    }
+    /* Value must already be committed before callback runs */
+    assert(bbe32_crlu_read(c, reg_id) == val);
+    /* Host write inside callback must NOT re-trigger callback */
+    if (log->reply_reg != 0u) {
+        bbe32_crlu_write(c, log->reply_reg, log->reply_val);
+    }
+}
+
+static int on_rsr_ccount_hook(bbe32_core *c, void *opaque) {
+    uint32_t *tick = (uint32_t *)opaque;
+    bbe32_set_ccount(c, *tick);
+    return 0; /* proceed and execute rsr.ccount immediately */
+}
+
+static void test_ccount_crlu_cb_and_wreg_enum(void) {
+    /* Program 1: entry a1,32 ; rsr.ccount a2 ; retw.n */
+    static const uint8_t prog_cc[] = {
+        0x36, 0x41, 0x00, /* +0: entry a1, 32 */
+        0x20, 0xea, 0x03, /* +3: rsr.ccount a2 */
+        0x1d, 0xf0,       /* +6: retw.n */
+    };
+    bbe32_core *c = bbe32_new(NULL);
+    assert(c != NULL);
+    assert(bbe32_mem_write(c, 0x24140000u, prog_cc, sizeof(prog_cc)) == 0);
+
+    /* 32-bit wraparound: entry increments ccount 0xFFFFFFFF -> 0x00000000, rsr reads 0 */
+    bbe32_set_ccount(c, 0xFFFFFFFFu);
+    assert(bbe32_get_ccount(c) == 0xFFFFFFFFu);
+    uint64_t ran = 0;
+    uint32_t ret = 123u;
+    bbe32_stop st = bbe32_call(c, 0x24140000u, NULL, 0, 2, 0x2411F800u, 0x20000000u,
+                               100, &ran, &ret);
+    assert(st == BBE32_STOP_OK && ret == 0u);
+    assert(bbe32_get_ccount(c) == 2u); /* entry(+1), rsr(+1), retw(+1) from 0xFFFFFFFF -> 2 */
+
+    /* hook_pc on rsr.ccount dynamically injects ccount and returns 0 to execute instruction */
+    uint32_t sim_tick = 0x12345678u;
+    assert(bbe32_hook_pc(c, 0x24140003u, on_rsr_ccount_hook, &sim_tick) == 0);
+    st = bbe32_call(c, 0x24140000u, NULL, 0, 2, 0x2411F800u, 0x20000000u,
+                    100, &ran, &ret);
+    assert(st == BBE32_STOP_OK && ret == 0x12345678u);
+    bbe32_unhook_pc(c, 0x24140003u);
+
+    /* Program 2: entry; {bbx_scrlu a2,a3; nop}; {bbx_lcrlu a4,a3; nop}; {bbx_llu0nx24_i lvec0,a5,0; nop};
+     *            {bbx_slu0nx24_i lvec0,a6,vb0,0; nop}; mov.n a2, a4; retw.n
+     * Note: a2=val, a3=crlu_reg, a5=src_wreg, a6=dst_wreg */
+    static const uint8_t prog_bbx[] = {
+        0x36, 0x41, 0x00,                   /* +0x00: entry a1, 32 */
+        0x2f, 0x33, 0x24, 0xe0, 0x61, 0x7c, /* +0x03: { bbx_scrlu a2, a3; nop } */
+        0x2f, 0x34, 0x05, 0xe0, 0x61, 0x7c, /* +0x09: { bbx_lcrlu a4, a3; nop } */
+        0x2f, 0x00, 0x24, 0xe0, 0x51, 0xfc, /* +0x0F: { bbx_llu0nx24_i lvec0, a2, 0; nop } */
+        0x2f, 0x00, 0x05, 0x80, 0x31, 0xfc, /* +0x15: { bbx_slu0nx24_i lvec0, a3, vb0, 0; nop } */
+        0x2d, 0x04,                         /* +0x1B: mov.n a2, a4 */
+        0x1d, 0xf0,                         /* +0x1D: retw.n */
+    };
+    assert(bbe32_mem_write(c, 0x24140100u, prog_bbx, sizeof(prog_bbx)) == 0);
+
+    crlu_log log;
+    memset(&log, 0, sizeof(log));
+    log.reply_reg = 0x99u;
+    log.reply_val = 0x55AA1234u;
+    bbe32_set_crlu_cb(c, on_crlu_write, &log);
+
+    /* Host write must NOT fire crlu_cb */
+    bbe32_crlu_write(c, 0x10u, 0x1111u);
+    assert(log.n == 0);
+    assert(bbe32_crlu_has(c, 0x10u) == 1 && bbe32_crlu_has(c, 0x77u) == 0);
+
+    /* Pre-populate wreg[7] and vb0=0xFFFF */
+    int32_t w7[16] = { 7, -11, 22, -33, 44, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12345 };
+    bbe32_wreg_write(c, 7, w7);
+    bbe32_set_vb(c, 0, 0xFFFFu);
+
+    /* Call with a2=7 (val & src wreg idx), a3=9 (crlu reg & dst wreg idx) */
+    uint32_t args[2] = { 7u, 9u };
+    st = bbe32_call(c, 0x24140100u, args, 2, 2, 0x2411F800u, 0x20000000u, 100, &ran, &ret);
+    assert(st == BBE32_STOP_OK);
+    assert(ret == 7u);
+    assert(log.n == 1);
+    assert(log.ids[0] == 9u && log.vals[0] == 7u && log.pcs[0] == 0x24140103u);
+    assert(bbe32_crlu_read(c, 0x99u) == 0x55AA1234u);
+    assert(bbe32_crlu_count(c) == 3u);
+
+    /* Verify wreg[9] written by bbx_slu0nx24_i is enumerable and equals w7 */
+    assert(bbe32_wreg_count(c) == 2u);
+    assert(bbe32_wreg_has(c, 9) == 1);
+    int32_t got_w9[16] = {0};
+    bbe32_wreg_read(c, 9, got_w9);
+    assert(memcmp(got_w9, w7, sizeof(w7)) == 0);
+
+    int32_t e_idx = -1, e_lanes[16];
+    assert(bbe32_wreg_entry_at(c, 1, &e_idx, e_lanes) == 0 && e_idx == 9);
+    assert(bbe32_wreg_del(c, 7) == 0 && bbe32_wreg_count(c) == 1u && bbe32_wreg_has(c, 7) == 0);
+    bbe32_wreg_clear(c);
+    assert(bbe32_wreg_count(c) == 0u);
+
+    assert(bbe32_crlu_del(c, 0x10u) == 0 && bbe32_crlu_count(c) == 2u);
+    bbe32_set_crlu_cb(c, NULL, NULL);
+    st = bbe32_call(c, 0x24140100u, args, 2, 2, 0x2411F800u, 0x20000000u, 100, &ran, &ret);
+    assert(st == BBE32_STOP_OK && log.n == 1); /* cleared callback must not fire */
+    bbe32_crlu_clear(c);
+    assert(bbe32_crlu_count(c) == 0u);
+
+    bbe32_free(c);
+}
+
 int main(void) {
     test_basic_call_trace_watch_snapshot();
     test_reloc_hook_watch_trace();
     test_fma_and_fp_helpers();
     test_oram_and_queues();
-    printf("bbe32_unit_test: ALL 4 C11 TESTS PASSED\n");
+    test_ccount_crlu_cb_and_wreg_enum();
+    printf("bbe32_unit_test: ALL 5 C11 TESTS PASSED\n");
     return 0;
 }

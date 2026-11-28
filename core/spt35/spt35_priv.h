@@ -87,6 +87,7 @@ struct spt35_core {
 
     /* Sideband block-exponent storage for CP4Q_FMTB / CP16_FMTB */
     spt35_fmtb_ent *fmtb_tab;
+    size_t          fmtb_len;
     size_t          fmtb_cap;
 
     /* Hooks, watchpoints, trace, stats */
@@ -114,5 +115,6 @@ int spt35_exec_pdma(spt35_core *c, const spt35_insn *in,
                     int32_t or_adj, int32_t sys_adj);
 int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,
                    spt35_stop *stop_reason);
+void spt35_fmtb_reserve(spt35_core *c, size_t min_entries);
 
 #endif /* S32R_SPT35_PRIV_H */

@@ -285,6 +285,130 @@ class TestBbe32NativeDisasmAndTools(unittest.TestCase):
             vm2.load_tsv(tsv_path, elf_path=elf_path)
             self.assertEqual(vm2.call(self.CODE_VA, [1, 2, 3]).ret_a2, 6)
 
+    def test_ccount_setter_and_hook_pc_injection_c_vs_py(self):
+        """Verify ccount setter (32-bit wraparound) and hook_pc dynamic injection match across C and Py."""
+        # entry a1, 32 (3B) ; rsr.ccount a2 (3B) ; retw.n (2B)
+        code = bytes.fromhex("36 41 00 20 ea 03 1d f0")
+        va = 0x24140000
+        results = {}
+        for backend in ("c", "py"):
+            vm = Bbe32Vm(backend=backend)
+            vm.load_binary(va, code)
+            vm.state.ccount = 0xFFFFFFFF
+            self.assertEqual(vm.state.ccount, 0xFFFFFFFF)
+            res_wrap = vm.call(va, [])
+            end_cc_wrap = vm.state.ccount
+
+            # Hook rsr.ccount at va+3, inject simulated tick and return False to execute rsr.ccount
+            sim_ticks = iter([0xCAFE0001, 0x00000042])
+            vm.hook_pc(va + 3, lambda v: (setattr(v.state, "ccount", next(sim_ticks)), False)[1])
+            res_inj1 = vm.call(va, [])
+            res_inj2 = vm.call(va, [])
+            vm.close()
+            results[backend] = (res_wrap.ret_a2, end_cc_wrap, res_inj1.ret_a2, res_inj2.ret_a2)
+
+        self.assertEqual(results["c"], (0, 2, 0xCAFE0001, 0x00000042))
+        self.assertEqual(results["c"], results["py"])
+
+    def test_crlu_wreg_proxies_and_watch_crlu_c_vs_py(self):
+        """Verify state.crlu, state.spt_wregs, and vm.watch_crlu behave identically across C and Py."""
+        # +0x00: entry a1, 32
+        # +0x03: { bbx_scrlu a2, a3; nop }
+        # +0x09: { bbx_lcrlu a4, a3; nop }
+        # +0x0F: { bbx_llu0nx24_i lvec0, a2, 0; nop }
+        # +0x15: { bbx_slu0nx24_i lvec0, a3, vb0, 0; nop }
+        # +0x1B: mov.n a2, a4
+        # +0x1D: retw.n
+        code = bytes.fromhex(
+            "36 41 00 "
+            "2f 33 24 e0 61 7c "
+            "2f 34 05 e0 61 7c "
+            "2f 00 24 e0 51 fc "
+            "2f 00 05 80 31 fc "
+            "2d 04 "
+            "1d f0"
+        )
+        va = 0x24140200
+        outcomes = {}
+        for backend in ("c", "py"):
+            vm = Bbe32Vm(backend=backend)
+            vm.load_binary(va, code)
+
+            events: list[tuple[int, int, int, int]] = []
+
+            def _on_crlu(reg_id: int, val: int, _vm=vm) -> None:
+                events.append((reg_id, val, _vm.state.pc, _vm.state.crlu[reg_id]))
+                # Host write inside callback must NOT re-trigger watch_crlu
+                _vm.state.crlu[0x80] = (val + 1) & 0xFFFFFFFF
+
+            vm.watch_crlu(_on_crlu)
+
+            # Host writes must NOT fire watch_crlu
+            vm.state.crlu[0x10] = 0x12345678
+            self.assertEqual(events, [])
+            self.assertIn(0x10, vm.state.crlu)
+            self.assertNotIn(0x11, vm.state.crlu)
+            with self.assertRaises(KeyError):
+                _ = vm.state.crlu[0x11]
+            self.assertEqual(vm.state.crlu.get(0x11, 99), 99)
+
+            w7 = [7] + [-i for i in range(1, 16)]
+            vm.state.spt_wregs[7] = w7
+            self.assertIn(7, vm.state.spt_wregs)
+            self.assertNotIn(8, vm.state.spt_wregs)
+            with self.assertRaises(KeyError):
+                _ = vm.state.spt_wregs[8]
+            vm.state.vb[0] = 0xFFFF
+
+            snap = vm.snapshot()
+            res = vm.call(va, [7, 9])
+            self.assertEqual(res.ret_a2, 7)
+            self.assertEqual(events, [(9, 7, va + 3, 7)])
+            self.assertEqual(dict(vm.state.crlu), {0x10: 0x12345678, 9: 7, 0x80: 8})
+            self.assertEqual(dict(vm.state.spt_wregs), {7: w7, 9: w7})
+
+            # Clearing callback stops further events
+            vm.watch_crlu(None)
+            vm.call(va, [7, 11])
+            self.assertEqual(len(events), 1)
+            self.assertEqual(vm.state.crlu[11], 7)
+            self.assertIn(11, vm.state.spt_wregs)
+
+            # Snapshot restore rolls back C/Py crlu & spt_wregs cleanly
+            vm.restore(snap)
+            self.assertEqual(dict(vm.state.crlu), {0x10: 0x12345678})
+            self.assertEqual(dict(vm.state.spt_wregs), {7: w7})
+
+            # Deletion & clear parity
+            del vm.state.crlu[0x10]
+            self.assertEqual(len(vm.state.crlu), 0)
+            vm.state.spt_wregs.clear()
+            self.assertEqual(len(vm.state.spt_wregs), 0)
+
+            outcomes[backend] = (res.ret_a2, events)
+            vm.close()
+
+        self.assertEqual(outcomes["c"], outcomes["py"])
+
+        # Auto-backend switch from C -> Py preserves crlu, spt_wregs, and watch_crlu
+        vm_auto = Bbe32Vm(backend="auto")
+        self.assertEqual(vm_auto.backend, "c")
+        vm_auto.state.crlu[0x20] = 0xABCD
+        vm_auto.state.spt_wregs[3] = [3] + [0] * 15
+        seen: list[tuple[int, int]] = []
+        vm_auto.watch_crlu(lambda r, v: seen.append((r, v)))
+        vm_auto.load_program(make_prog([
+            (0x24140300, 3, "entry a1, 32"),
+            (0x24140303, 6, "{ bbx_scrlu a2, a3; nop }"),
+            (0x24140309, 2, "retw.n"),
+        ]))
+        self.assertEqual(vm_auto.backend, "py")
+        self.assertEqual(vm_auto.state.crlu[0x20], 0xABCD)
+        self.assertEqual(vm_auto.state.spt_wregs[3], [3] + [0] * 15)
+        vm_auto.call(0x24140300, [0x55, 0x21])
+        self.assertEqual(seen, [(0x21, 0x55)])
+        self.assertEqual(vm_auto.state.crlu[0x21], 0x55)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

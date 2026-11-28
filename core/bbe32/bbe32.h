@@ -104,6 +104,11 @@ void bbe32_clear_watches(bbe32_core *c);
 typedef void (*bbe32_trace_fn)(bbe32_core *c, void *opaque, uint32_t pc);
 void bbe32_set_trace(bbe32_core *c, bbe32_trace_fn fn, void *opaque);
 
+/* Optional callback fired after each committed `bbx_scrlu` instruction
+ * (NOT triggered by host `bbe32_crlu_write` calls). Pass fn == NULL to clear. */
+typedef void (*bbe32_crlu_cb_fn)(bbe32_core *c, void *opaque, uint32_t reg_id, uint32_t val);
+void bbe32_set_crlu_cb(bbe32_core *c, bbe32_crlu_cb_fn fn, void *opaque);
+
 /* --- Architectural state accessors --- */
 uint32_t        bbe32_get_pc(const bbe32_core *c);
 void            bbe32_set_pc(bbe32_core *c, uint32_t pc);
@@ -113,6 +118,7 @@ const char     *bbe32_get_trap_info(const bbe32_core *c);
 
 uint64_t bbe32_get_steps(const bbe32_core *c);
 uint32_t bbe32_get_ccount(const bbe32_core *c);
+void     bbe32_set_ccount(bbe32_core *c, uint32_t val);
 
 uint32_t bbe32_get_a(const bbe32_core *c, unsigned idx);
 void     bbe32_set_a(bbe32_core *c, unsigned idx, uint32_t val);
@@ -170,8 +176,18 @@ void     bbe32_oram_read(const bbe32_core *c, int32_t bank, int32_t col, uint8_t
 void     bbe32_oram_write(bbe32_core *c, int32_t bank, int32_t col, const uint8_t *src, size_t len);
 void     bbe32_wreg_read(const bbe32_core *c, int32_t idx, int32_t dst[16]);
 void     bbe32_wreg_write(bbe32_core *c, int32_t idx, const int32_t src[16]);
+int      bbe32_wreg_has(const bbe32_core *c, int32_t idx);
+size_t   bbe32_wreg_count(const bbe32_core *c);
+int      bbe32_wreg_entry_at(const bbe32_core *c, size_t pos, int32_t *idx, int32_t dst[16]);
+int      bbe32_wreg_del(bbe32_core *c, int32_t idx);
+void     bbe32_wreg_clear(bbe32_core *c);
 uint32_t bbe32_crlu_read(const bbe32_core *c, uint32_t reg_id);
 void     bbe32_crlu_write(bbe32_core *c, uint32_t reg_id, uint32_t val);
+int      bbe32_crlu_has(const bbe32_core *c, uint32_t reg_id);
+size_t   bbe32_crlu_count(const bbe32_core *c);
+int      bbe32_crlu_entry_at(const bbe32_core *c, size_t pos, uint32_t *reg_id, uint32_t *val);
+int      bbe32_crlu_del(bbe32_core *c, uint32_t reg_id);
+void     bbe32_crlu_clear(bbe32_core *c);
 int      bbe32_spt_cmd_push(bbe32_core *c, const uint8_t cmd16[16]);
 size_t   bbe32_spt_cmd_count(const bbe32_core *c);
 int      bbe32_spt_resp_pop(bbe32_core *c, uint32_t *out);

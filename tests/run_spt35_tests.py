@@ -137,6 +137,43 @@ class TestSpt35Vm(unittest.TestCase):
             err_re = np.max(np.abs(vm.oram_re[0x1000 : 0x1010] - vm.oram_re[0:16]))
             self.assertLessEqual(int(err_re), 512)
 
+            # Verify sideband CP4Q_FMTB block exponents exported via single and batch APIs
+            e0 = vm.get_fmtb_exp(0x33C00100)
+            e1 = vm.get_fmtb_exp(0x33C00108)
+            self.assertGreater(e0, 0)
+            self.assertGreaterEqual(e1, e0)
+            self.assertEqual(vm.get_fmtb_exps(0x33C00100, 2, stride=8), bytes([e0, e1]))
+            self.assertEqual(vm.get_fmtb_exp(0x33C00110), 0)
+
+    def test_fmtb_exp_batch_rehash_and_snapshot(self):
+        n_beats = 6000
+        base = 0x33C20000
+        expected = bytes(((i * 5 + 1) % 21) for i in range(n_beats))
+        with Spt35Vm() as vm:
+            vm.set_fmtb_exps(base, expected, stride=8)
+            self.assertEqual(vm.get_fmtb_exps(base, n_beats, stride=8), expected)
+            self.assertEqual(vm.get_fmtb_exp(base + 123 * 8), expected[123])
+
+            snap = vm.save()
+            vm.clear_fmtb_exp()
+            self.assertEqual(vm.get_fmtb_exps(base, 16, stride=8), b"\x00" * 16)
+
+            # Seed one beat manually and run PDMA decompress to confirm set_fmtb_exp feeds PDMA
+            vm.bus.write(base, bytes([0x12] * 8))  # lo=+2, hi=+1 for all 8 cells
+            vm.set_fmtb_exp(base, 5)
+            vm.load_pspt(
+                f"pdma .signext .cp4q_fmtb .sysram2opram .sync, 1, 0x{base:X}, OR_0_0_0, 0, 1, 0, 1\nstop\n",
+                base_va=0x0,
+            )
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            self.assertTrue(np.all(vm.oram_re[0:8] == (2 << 5)))
+            self.assertTrue(np.all(vm.oram_im[0:8] == (1 << 5)))
+
+            # Restore snapshot and confirm all 6000 exponents come back identically
+            vm.load(snap)
+            self.assertEqual(vm.get_fmtb_exps(base, n_beats, stride=8), expected)
+
     def test_spt35dis_cli_stats(self):
         code, _ = assemble_pspt("set #42, WR_1\nadd .noshift .mod24 WR_1, #1, WR_2\nstop\n")
         build_dir = Path(os.environ.get("S32R_BUILD", REPO_ROOT / "build"))

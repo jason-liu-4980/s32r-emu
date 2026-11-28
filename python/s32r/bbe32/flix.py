@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from .memory import Memory
 from .state import Bbe32State, NUM_PHYS_AR, f32_to_u32, s16, s32, u32
@@ -119,7 +119,14 @@ class BundleTx:
         self.next_pc_override = target & 0xFFFFFFFF
         self.branch_taken = True
 
-    def commit(self, st: Bbe32State, mem: Memory, fallthrough_pc: int) -> None:
+    def commit(
+        self,
+        st: Bbe32State,
+        mem: Memory,
+        fallthrough_pc: int,
+        *,
+        crlu_cb: Callable[[int, int], None] | None = None,
+    ) -> None:
         """Apply all deferred updates atomically and advance PC (including loop check)."""
         # 1. Logical AR writes (using pre-rotation windowbase)
         for idx, val in self.ar_writes:
@@ -164,7 +171,10 @@ class BundleTx:
         for name, val in self.sreg_writes:
             st.sregs[name] = val & 0xFFFFFFFF
         for reg, val in self.crlu_writes:
-            st.crlu[reg] = val & 0xFFFFFFFF
+            uval = val & 0xFFFFFFFF
+            st.crlu[reg] = uval
+            if crlu_cb is not None:
+                crlu_cb(reg, uval)
         for bank, col, data in self.oram_writes:
             st.oram[(bank, col)] = bytearray(data)
         for widx, lanes in self.wreg_writes:

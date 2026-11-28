@@ -173,11 +173,64 @@ static void test_vm_lifecycle_hooks_and_snapshot(void) {
     spt35_free(c);
 }
 
+static void test_fmtb_exp_api_rehash_and_snapshot(void) {
+    spt35_core *c = spt35_new(NULL);
+    assert(c != NULL);
+
+    /* Unset address returns 0 */
+    assert(spt35_get_fmtb_exp(c, 0x33C00000u) == 0u);
+
+    /* Single set/get and overwrite */
+    spt35_set_fmtb_exp(c, 0x33C00000u, 11u);
+    assert(spt35_get_fmtb_exp(c, 0x33C00000u) == 11u);
+    spt35_set_fmtb_exp(c, 0x33C00000u, 17u);
+    assert(spt35_get_fmtb_exp(c, 0x33C00000u) == 17u);
+
+    /* Batch set across >10,000 beats to force multiple 50%-load rehashes */
+    const size_t n_beats = 10000u;
+    const uint32_t base = 0x33C10000u;
+    uint8_t *in_exps  = (uint8_t *)malloc(n_beats);
+    uint8_t *out_exps = (uint8_t *)malloc(n_beats);
+    assert(in_exps != NULL && out_exps != NULL);
+    for (size_t i = 0; i < n_beats; i++)
+        in_exps[i] = (uint8_t)((i * 7u + 3u) % 21u);
+
+    spt35_set_fmtb_exps(c, base, n_beats, 8u, in_exps);
+    spt35_get_fmtb_exps(c, base, n_beats, 8u, out_exps);
+    assert(memcmp(in_exps, out_exps, n_beats) == 0);
+    assert(spt35_get_fmtb_exp(c, 0x33C00000u) == 17u);
+
+    /* Snapshot must persist all FMTB entries */
+    size_t ssz = spt35_save(c, NULL);
+    uint8_t *snap = (uint8_t *)malloc(ssz);
+    assert(snap != NULL);
+    assert(spt35_save(c, snap) == ssz);
+
+    /* Clear & mutate, then restore and verify exact restoration */
+    spt35_clear_fmtb_exp(c);
+    assert(spt35_get_fmtb_exp(c, 0x33C00000u) == 0u);
+    assert(spt35_get_fmtb_exp(c, base + 800u) == 0u);
+    spt35_set_fmtb_exp(c, 0x33C99998u, 19u);
+
+    assert(spt35_load(c, snap, ssz) == 0);
+    assert(spt35_get_fmtb_exp(c, 0x33C99998u) == 0u);
+    assert(spt35_get_fmtb_exp(c, 0x33C00000u) == 17u);
+    memset(out_exps, 0, n_beats);
+    spt35_get_fmtb_exps(c, base, n_beats, 8u, out_exps);
+    assert(memcmp(in_exps, out_exps, n_beats) == 0);
+
+    free(snap);
+    free(out_exps);
+    free(in_exps);
+    spt35_free(c);
+}
+
 int main(void) {
     test_rha0_and_sat24();
     test_vmt_mag_and_sq1();
     test_rdx4_rdx2_fft64_and_cp4q();
     test_vm_lifecycle_hooks_and_snapshot();
+    test_fmtb_exp_api_rehash_and_snapshot();
     printf("spt35_unit_test: ALL PASS\n");
     return 0;
 }

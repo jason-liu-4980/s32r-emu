@@ -71,52 +71,73 @@ int spt35_sys_write(spt35_core *c, uint32_t addr, const uint8_t *src, size_t len
     return -1;
 }
 
-/* ---- FMTB sideband exponent map (open-addressed hash table) ---- */
+/* ---- FMTB sideband exponent map (open-addressed hash table, <= 50% load) ---- */
 
-static void fmtb_ensure(spt35_core *c) {
-    if (c->fmtb_tab)
+static int fmtb_rehash(spt35_core *c, size_t ncap) {
+    spt35_fmtb_ent *ntab = (spt35_fmtb_ent *)calloc(ncap, sizeof(spt35_fmtb_ent));
+    if (!ntab)
+        return -1;
+    size_t nmask = ncap - 1u;
+    if (c->fmtb_tab) {
+        for (size_t i = 0; i < c->fmtb_cap; i++) {
+            if (c->fmtb_tab[i].used) {
+                size_t nh = ((size_t)c->fmtb_tab[i].addr * 2654435761u) & nmask;
+                while (ntab[nh].used)
+                    nh = (nh + 1u) & nmask;
+                ntab[nh] = c->fmtb_tab[i];
+            }
+        }
+        free(c->fmtb_tab);
+    }
+    c->fmtb_tab = ntab;
+    c->fmtb_cap = ncap;
+    return 0;
+}
+
+void spt35_fmtb_reserve(spt35_core *c, size_t min_entries) {
+    if (!c)
         return;
-    c->fmtb_cap = SPT35_FMTB_HASH_SZ;
-    c->fmtb_tab = (spt35_fmtb_ent *)calloc(c->fmtb_cap, sizeof(spt35_fmtb_ent));
+    size_t need = min_entries * 2u;
+    if (need < (size_t)SPT35_FMTB_HASH_SZ)
+        need = (size_t)SPT35_FMTB_HASH_SZ;
+    if (c->fmtb_tab && c->fmtb_cap >= need)
+        return;
+    size_t ncap = c->fmtb_cap ? c->fmtb_cap : (size_t)SPT35_FMTB_HASH_SZ;
+    while (ncap < need && ncap <= (SIZE_MAX >> 1))
+        ncap <<= 1;
+    (void)fmtb_rehash(c, ncap);
 }
 
 static void fmtb_set(spt35_core *c, uint32_t addr, uint8_t exp) {
-    fmtb_ensure(c);
-    if (!c->fmtb_tab)
+    if (!c)
         return;
-    /* Grow if needed (rare; only for large compressed cubes) */
+    if (!c->fmtb_tab) {
+        if (fmtb_rehash(c, (size_t)SPT35_FMTB_HASH_SZ) != 0)
+            return;
+    } else if ((c->fmtb_len + 1u) * 2u > c->fmtb_cap) {
+        if (fmtb_rehash(c, c->fmtb_cap * 2u) != 0)
+            return;
+    }
     size_t mask = c->fmtb_cap - 1u;
     size_t h = ((size_t)addr * 2654435761u) & mask;
     for (size_t probe = 0; probe < c->fmtb_cap; probe++) {
         size_t idx = (h + probe) & mask;
-        if (!c->fmtb_tab[idx].used || c->fmtb_tab[idx].addr == addr) {
+        if (!c->fmtb_tab[idx].used) {
             c->fmtb_tab[idx].used = 1;
             c->fmtb_tab[idx].addr = addr;
             c->fmtb_tab[idx].exp  = exp;
+            c->fmtb_len++;
+            return;
+        }
+        if (c->fmtb_tab[idx].addr == addr) {
+            c->fmtb_tab[idx].exp = exp;
             return;
         }
     }
-    /* Rehash 2x */
-    size_t ncap = c->fmtb_cap * 2u;
-    spt35_fmtb_ent *ntab = (spt35_fmtb_ent *)calloc(ncap, sizeof(spt35_fmtb_ent));
-    if (!ntab)
-        return;
-    for (size_t i = 0; i < c->fmtb_cap; i++) {
-        if (c->fmtb_tab[i].used) {
-            size_t nh = ((size_t)c->fmtb_tab[i].addr * 2654435761u) & (ncap - 1u);
-            while (ntab[nh].used)
-                nh = (nh + 1u) & (ncap - 1u);
-            ntab[nh] = c->fmtb_tab[i];
-        }
-    }
-    free(c->fmtb_tab);
-    c->fmtb_tab = ntab;
-    c->fmtb_cap = ncap;
-    fmtb_set(c, addr, exp);
 }
 
 static uint8_t fmtb_get(const spt35_core *c, uint32_t addr) {
-    if (!c->fmtb_tab)
+    if (!c || !c->fmtb_tab)
         return 0u;
     size_t mask = c->fmtb_cap - 1u;
     size_t h = ((size_t)addr * 2654435761u) & mask;
@@ -128,6 +149,47 @@ static uint8_t fmtb_get(const spt35_core *c, uint32_t addr) {
             return c->fmtb_tab[idx].exp;
     }
     return 0u;
+}
+
+uint8_t spt35_get_fmtb_exp(const spt35_core *c, uint32_t addr) {
+    return fmtb_get(c, addr);
+}
+
+void spt35_get_fmtb_exps(const spt35_core *c, uint32_t base_addr,
+                         size_t n_beats, uint32_t stride_bytes, uint8_t *out) {
+    if (!out || n_beats == 0u)
+        return;
+    if (!c || !c->fmtb_tab) {
+        memset(out, 0, n_beats);
+        return;
+    }
+    for (size_t i = 0; i < n_beats; i++) {
+        uint32_t addr = base_addr + (uint32_t)(i * (size_t)stride_bytes);
+        out[i] = fmtb_get(c, addr);
+    }
+}
+
+void spt35_set_fmtb_exp(spt35_core *c, uint32_t addr, uint8_t exp) {
+    fmtb_set(c, addr, exp);
+}
+
+void spt35_set_fmtb_exps(spt35_core *c, uint32_t base_addr,
+                         size_t n_beats, uint32_t stride_bytes, const uint8_t *exps) {
+    if (!c || !exps || n_beats == 0u)
+        return;
+    spt35_fmtb_reserve(c, c->fmtb_len + n_beats);
+    for (size_t i = 0; i < n_beats; i++) {
+        uint32_t addr = base_addr + (uint32_t)(i * (size_t)stride_bytes);
+        fmtb_set(c, addr, exps[i]);
+    }
+}
+
+void spt35_clear_fmtb_exp(spt35_core *c) {
+    if (!c)
+        return;
+    if (c->fmtb_tab && c->fmtb_cap > 0u)
+        memset(c->fmtb_tab, 0, c->fmtb_cap * sizeof(spt35_fmtb_ent));
+    c->fmtb_len = 0u;
 }
 
 /* ---- ORAM / TRAM / WR / SPR cell access ---- */

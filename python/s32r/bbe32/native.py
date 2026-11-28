@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes
 import struct
+from collections.abc import Iterator, MutableMapping, Sequence
 from enum import IntEnum
 from typing import Callable
 
@@ -45,6 +46,7 @@ class Bbe32StatsC(ctypes.Structure):
 _HOOK_CB  = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 _WATCH_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_size_t)
 _TRACE_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+_CRLU_CB  = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32)
 
 _LIB_CACHE: ctypes.CDLL | None = None
 
@@ -93,6 +95,7 @@ def _load_libbbe32() -> ctypes.CDLL:
     lib.bbe32_watch_writes.restype  = ctypes.c_int
     lib.bbe32_clear_watches.argtypes = [vp]
     lib.bbe32_set_trace.argtypes = [vp, _TRACE_CB, vp]
+    lib.bbe32_set_crlu_cb.argtypes = [vp, _CRLU_CB, vp]
 
     for fn in (
         "bbe32_get_pc", "bbe32_trap_pc", "bbe32_get_ccount",
@@ -104,8 +107,8 @@ def _load_libbbe32() -> ctypes.CDLL:
         getattr(lib, fn).restype  = u32t
 
     for fn in (
-        "bbe32_set_pc", "bbe32_set_windowbase", "bbe32_set_windowstart", "bbe32_set_ps",
-        "bbe32_set_lbeg", "bbe32_set_lend", "bbe32_set_lcount",
+        "bbe32_set_pc", "bbe32_set_ccount", "bbe32_set_windowbase", "bbe32_set_windowstart",
+        "bbe32_set_ps", "bbe32_set_lbeg", "bbe32_set_lend", "bbe32_set_lcount",
         "bbe32_set_sar", "bbe32_set_fcr", "bbe32_set_fsr", "bbe32_set_scf",
     ):
         getattr(lib, fn).argtypes = [vp, u32t]
@@ -144,9 +147,29 @@ def _load_libbbe32() -> ctypes.CDLL:
 
     lib.bbe32_oram_read.argtypes  = [vp, i32t, i32t, u8p, ctypes.c_size_t]
     lib.bbe32_oram_write.argtypes = [vp, i32t, i32t, u8p, ctypes.c_size_t]
+    lib.bbe32_wreg_read.argtypes  = [vp, i32t, i32p]
+    lib.bbe32_wreg_write.argtypes = [vp, i32t, i32p]
+    lib.bbe32_wreg_has.argtypes   = [vp, i32t]
+    lib.bbe32_wreg_has.restype    = ctypes.c_int
+    lib.bbe32_wreg_count.argtypes = [vp]
+    lib.bbe32_wreg_count.restype  = ctypes.c_size_t
+    lib.bbe32_wreg_entry_at.argtypes = [vp, ctypes.c_size_t, i32p, i32p]
+    lib.bbe32_wreg_entry_at.restype  = ctypes.c_int
+    lib.bbe32_wreg_del.argtypes   = [vp, i32t]
+    lib.bbe32_wreg_del.restype    = ctypes.c_int
+    lib.bbe32_wreg_clear.argtypes = [vp]
     lib.bbe32_crlu_read.argtypes  = [vp, u32t]
     lib.bbe32_crlu_read.restype   = u32t
     lib.bbe32_crlu_write.argtypes = [vp, u32t, u32t]
+    lib.bbe32_crlu_has.argtypes   = [vp, u32t]
+    lib.bbe32_crlu_has.restype    = ctypes.c_int
+    lib.bbe32_crlu_count.argtypes = [vp]
+    lib.bbe32_crlu_count.restype  = ctypes.c_size_t
+    lib.bbe32_crlu_entry_at.argtypes = [vp, ctypes.c_size_t, u32p, u32p]
+    lib.bbe32_crlu_entry_at.restype  = ctypes.c_int
+    lib.bbe32_crlu_del.argtypes   = [vp, u32t]
+    lib.bbe32_crlu_del.restype    = ctypes.c_int
+    lib.bbe32_crlu_clear.argtypes = [vp]
     lib.bbe32_spt_cmd_push.argtypes = [vp, u8p]
     lib.bbe32_spt_cmd_push.restype  = ctypes.c_int
     lib.bbe32_spt_resp_pop.argtypes = [vp, u32p]
@@ -271,6 +294,80 @@ class _NativeLvecListProxy:
         self._native.set_lvec(idx, lanes)
 
 
+class _NativeCrluProxy(MutableMapping[int, int]):
+    """Live dict-like view of C11 CRLU mailbox `reg_id -> u32` matching `Bbe32State.crlu`."""
+
+    def __init__(self, native: "Bbe32NativeCore") -> None:
+        self._native = native
+
+    def __getitem__(self, reg_id: int) -> int:
+        if not isinstance(reg_id, int):
+            raise KeyError(reg_id)
+        rid = reg_id & 0xFFFFFFFF
+        if not self._native.crlu_has(rid):
+            raise KeyError(reg_id)
+        return self._native.crlu_read(rid)
+
+    def __setitem__(self, reg_id: int, val: int) -> None:
+        self._native.crlu_write(int(reg_id) & 0xFFFFFFFF, int(val) & 0xFFFFFFFF)
+
+    def __delitem__(self, reg_id: int) -> None:
+        if not isinstance(reg_id, int) or not self._native.crlu_del(reg_id & 0xFFFFFFFF):
+            raise KeyError(reg_id)
+
+    def __contains__(self, reg_id: object) -> bool:
+        return isinstance(reg_id, int) and self._native.crlu_has(reg_id & 0xFFFFFFFF)
+
+    def __len__(self) -> int:
+        return self._native.crlu_count()
+
+    def __iter__(self) -> Iterator[int]:
+        return iter([reg_id for reg_id, _ in self._native.crlu_entries()])
+
+    def clear(self) -> None:
+        self._native.crlu_clear()
+
+    def __repr__(self) -> str:
+        return repr(dict(self._native.crlu_entries()))
+
+
+class _NativeWregProxy(MutableMapping[int, list[int]]):
+    """Live dict-like view of C11 SPT W-registers `idx -> list[int]` (16 int32 lanes)."""
+
+    def __init__(self, native: "Bbe32NativeCore") -> None:
+        self._native = native
+
+    def __getitem__(self, idx: int) -> list[int]:
+        if not isinstance(idx, int):
+            raise KeyError(idx)
+        key = s32(idx)
+        if not self._native.wreg_has(key):
+            raise KeyError(idx)
+        return self._native.wreg_read(key)
+
+    def __setitem__(self, idx: int, lanes: Sequence[int]) -> None:
+        self._native.wreg_write(s32(int(idx)), lanes)
+
+    def __delitem__(self, idx: int) -> None:
+        if not isinstance(idx, int) or not self._native.wreg_del(s32(idx)):
+            raise KeyError(idx)
+
+    def __contains__(self, idx: object) -> bool:
+        return isinstance(idx, int) and self._native.wreg_has(s32(idx))
+
+    def __len__(self) -> int:
+        return self._native.wreg_count()
+
+    def __iter__(self) -> Iterator[int]:
+        return iter([idx for idx, _ in self._native.wreg_entries()])
+
+    def clear(self) -> None:
+        self._native.wreg_clear()
+
+    def __repr__(self) -> str:
+        return repr(dict(self._native.wreg_entries()))
+
+
 class NativeStateProxy:
     """Live view over a C11 `bbe32_core` matching the `Bbe32State` interface."""
 
@@ -280,6 +377,8 @@ class NativeStateProxy:
         self.vb = _NativeVbListProxy(native)
         self.lvec = _NativeLvecListProxy(native)
         self.oram = _NativeOramProxy(native)
+        self.crlu = _NativeCrluProxy(native)
+        self.spt_wregs = _NativeWregProxy(native)
 
     @property
     def pc(self) -> int:
@@ -296,6 +395,10 @@ class NativeStateProxy:
     @property
     def ccount(self) -> int:
         return self._native.ccount
+
+    @ccount.setter
+    def ccount(self, val: int) -> None:
+        self._native.ccount = val
 
     @property
     def windowbase(self) -> int:
@@ -491,6 +594,7 @@ class Bbe32NativeCore:
         self._hooks_keep: dict[int, _HOOK_CB] = {}
         self._watches_keep: list[_WATCH_CB] = []
         self._trace_keep: _TRACE_CB | None = None
+        self._crlu_cb_keep: _CRLU_CB | None = None
 
     def close(self) -> None:
         if getattr(self, "_core", None):
@@ -537,6 +641,10 @@ class Bbe32NativeCore:
     @property
     def ccount(self) -> int:
         return int(self._lib.bbe32_get_ccount(self._core))
+
+    @ccount.setter
+    def ccount(self, val: int) -> None:
+        self._lib.bbe32_set_ccount(self._core, val & 0xFFFFFFFF)
 
     @property
     def windowbase(self) -> int:
@@ -612,6 +720,77 @@ class Bbe32NativeCore:
     def oram_write(self, bank: int, col: int, data: bytes) -> None:
         buf = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
         self._lib.bbe32_oram_write(self._core, bank, col, buf, len(data))
+
+    def wreg_read(self, idx: int) -> list[int]:
+        buf = (ctypes.c_int32 * 16)()
+        self._lib.bbe32_wreg_read(self._core, s32(idx), buf)
+        return [int(x) for x in buf]
+
+    def wreg_write(self, idx: int, lanes: Sequence[int]) -> None:
+        vals = [s32(int(x)) for x in lanes[:16]]
+        if len(vals) < 16:
+            vals.extend([0] * (16 - len(vals)))
+        buf = (ctypes.c_int32 * 16)(*vals)
+        self._lib.bbe32_wreg_write(self._core, s32(idx), buf)
+
+    def wreg_has(self, idx: int) -> bool:
+        return bool(self._lib.bbe32_wreg_has(self._core, s32(idx)))
+
+    def wreg_count(self) -> int:
+        return int(self._lib.bbe32_wreg_count(self._core))
+
+    def wreg_entries(self) -> list[tuple[int, list[int]]]:
+        n = self.wreg_count()
+        out: list[tuple[int, list[int]]] = []
+        idx_c = ctypes.c_int32(0)
+        buf = (ctypes.c_int32 * 16)()
+        for pos in range(n):
+            if self._lib.bbe32_wreg_entry_at(self._core, pos, ctypes.byref(idx_c), buf) == 0:
+                out.append((int(idx_c.value), [int(x) for x in buf]))
+        return out
+
+    def wreg_del(self, idx: int) -> bool:
+        return self._lib.bbe32_wreg_del(self._core, s32(idx)) == 0
+
+    def wreg_clear(self) -> None:
+        self._lib.bbe32_wreg_clear(self._core)
+
+    def crlu_read(self, reg_id: int) -> int:
+        return int(self._lib.bbe32_crlu_read(self._core, reg_id & 0xFFFFFFFF))
+
+    def crlu_write(self, reg_id: int, val: int) -> None:
+        self._lib.bbe32_crlu_write(self._core, reg_id & 0xFFFFFFFF, val & 0xFFFFFFFF)
+
+    def crlu_has(self, reg_id: int) -> bool:
+        return bool(self._lib.bbe32_crlu_has(self._core, reg_id & 0xFFFFFFFF))
+
+    def crlu_count(self) -> int:
+        return int(self._lib.bbe32_crlu_count(self._core))
+
+    def crlu_entries(self) -> list[tuple[int, int]]:
+        n = self.crlu_count()
+        out: list[tuple[int, int]] = []
+        rid_c = ctypes.c_uint32(0)
+        val_c = ctypes.c_uint32(0)
+        for pos in range(n):
+            if self._lib.bbe32_crlu_entry_at(self._core, pos, ctypes.byref(rid_c), ctypes.byref(val_c)) == 0:
+                out.append((int(rid_c.value), int(val_c.value)))
+        return out
+
+    def crlu_del(self, reg_id: int) -> bool:
+        return self._lib.bbe32_crlu_del(self._core, reg_id & 0xFFFFFFFF) == 0
+
+    def crlu_clear(self) -> None:
+        self._lib.bbe32_crlu_clear(self._core)
+
+    def set_crlu_cb(self, fn: Callable[[int, int], None] | None) -> None:
+        if fn is None:
+            self._crlu_cb_keep = None
+            self._lib.bbe32_set_crlu_cb(self._core, _CRLU_CB(), None)
+        else:
+            cb = _CRLU_CB(lambda _c, _op, reg_id, val: fn(int(reg_id), int(val)))
+            self._crlu_cb_keep = cb
+            self._lib.bbe32_set_crlu_cb(self._core, cb, None)
 
     def hook_pc(self, pc: int, fn: Callable[[], int]) -> None:
         cb = _HOOK_CB(lambda _c, _op: int(fn()))

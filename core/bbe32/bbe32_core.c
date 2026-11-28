@@ -454,6 +454,50 @@ void bbe32_wreg_write(bbe32_core *c, int32_t idx, const int32_t src[16]) {
     memcpy(e->lanes, src, 16 * sizeof(int32_t));
 }
 
+int bbe32_wreg_has(const bbe32_core *c, int32_t idx) {
+    if (!c)
+        return 0;
+    for (size_t i = 0; i < c->wregs_len; i++) {
+        if (c->wregs[i].idx == idx)
+            return 1;
+    }
+    return 0;
+}
+
+size_t bbe32_wreg_count(const bbe32_core *c) {
+    return c ? c->wregs_len : 0u;
+}
+
+int bbe32_wreg_entry_at(const bbe32_core *c, size_t pos, int32_t *idx, int32_t dst[16]) {
+    if (!c || pos >= c->wregs_len)
+        return -1;
+    if (idx)
+        *idx = c->wregs[pos].idx;
+    if (dst)
+        memcpy(dst, c->wregs[pos].lanes, 16 * sizeof(int32_t));
+    return 0;
+}
+
+int bbe32_wreg_del(bbe32_core *c, int32_t idx) {
+    if (!c)
+        return -1;
+    for (size_t i = 0; i < c->wregs_len; i++) {
+        if (c->wregs[i].idx == idx) {
+            if (i + 1u < c->wregs_len)
+                memmove(&c->wregs[i], &c->wregs[i + 1u],
+                        (c->wregs_len - i - 1u) * sizeof(bbe32_wreg_entry));
+            c->wregs_len--;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+void bbe32_wreg_clear(bbe32_core *c) {
+    if (c)
+        c->wregs_len = 0;
+}
+
 uint32_t bbe32_crlu_read(const bbe32_core *c, uint32_t reg_id) {
     if (!c)
         return 0;
@@ -482,6 +526,50 @@ void bbe32_crlu_write(bbe32_core *c, uint32_t reg_id, uint32_t val) {
         c->crlu_cap = ncap;
     }
     c->crlu[c->crlu_len++] = (bbe32_crlu_entry){ reg_id, val };
+}
+
+int bbe32_crlu_has(const bbe32_core *c, uint32_t reg_id) {
+    if (!c)
+        return 0;
+    for (size_t i = 0; i < c->crlu_len; i++) {
+        if (c->crlu[i].reg_id == reg_id)
+            return 1;
+    }
+    return 0;
+}
+
+size_t bbe32_crlu_count(const bbe32_core *c) {
+    return c ? c->crlu_len : 0u;
+}
+
+int bbe32_crlu_entry_at(const bbe32_core *c, size_t pos, uint32_t *reg_id, uint32_t *val) {
+    if (!c || pos >= c->crlu_len)
+        return -1;
+    if (reg_id)
+        *reg_id = c->crlu[pos].reg_id;
+    if (val)
+        *val = c->crlu[pos].val;
+    return 0;
+}
+
+int bbe32_crlu_del(bbe32_core *c, uint32_t reg_id) {
+    if (!c)
+        return -1;
+    for (size_t i = 0; i < c->crlu_len; i++) {
+        if (c->crlu[i].reg_id == reg_id) {
+            if (i + 1u < c->crlu_len)
+                memmove(&c->crlu[i], &c->crlu[i + 1u],
+                        (c->crlu_len - i - 1u) * sizeof(bbe32_crlu_entry));
+            c->crlu_len--;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+void bbe32_crlu_clear(bbe32_core *c) {
+    if (c)
+        c->crlu_len = 0;
 }
 
 int bbe32_spt_cmd_push(bbe32_core *c, const uint8_t cmd16[16]) {
@@ -598,6 +686,9 @@ static int tx_commit(bbe32_core *c, const bbe32_tx *tx, uint32_t fallthrough_pc)
     }
     for (uint8_t i = 0; i < h->n_crlu; i++) {
         bbe32_crlu_write(c, tx->crlu_id[i], tx->crlu_val[i]);
+        if (c->crlu_cb) {
+            c->crlu_cb(c, c->crlu_opaque, tx->crlu_id[i], tx->crlu_val[i]);
+        }
     }
     for (uint8_t i = 0; i < h->n_oram; i++) {
         bbe32_oram_write(c, tx->oram_bank[i], tx->oram_col[i], tx->oram_data[i], tx->oram_len[i]);
@@ -898,6 +989,13 @@ void bbe32_set_trace(bbe32_core *c, bbe32_trace_fn fn, void *opaque) {
     c->trace_opaque = opaque;
 }
 
+void bbe32_set_crlu_cb(bbe32_core *c, bbe32_crlu_cb_fn fn, void *opaque) {
+    if (!c)
+        return;
+    c->crlu_cb = fn;
+    c->crlu_opaque = opaque;
+}
+
 int bbe32_disasm_at(bbe32_core *c, uint32_t addr, char *buf, size_t len) {
     if (!c || !buf || len == 0)
         return -1;
@@ -920,6 +1018,7 @@ bbe32_trap_kind bbe32_get_trap_kind(const bbe32_core *c) { return c ? c->trap_ki
 const char     *bbe32_get_trap_info(const bbe32_core *c) { return c ? c->trap_info : ""; }
 uint64_t        bbe32_get_steps(const bbe32_core *c)     { return c ? c->steps : 0; }
 uint32_t        bbe32_get_ccount(const bbe32_core *c)    { return c ? c->ccount : 0; }
+void            bbe32_set_ccount(bbe32_core *c, uint32_t val) { if (c) c->ccount = val; }
 
 uint32_t bbe32_get_a(const bbe32_core *c, unsigned idx) {
     return c ? bbe32_get_a_fast(c, idx) : 0;

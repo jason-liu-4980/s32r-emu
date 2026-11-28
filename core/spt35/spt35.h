@@ -113,6 +113,15 @@ int  spt35_mem_write(spt35_core *c, uint32_t addr, const uint8_t *src, size_t le
 int  spt35_disasm_at(spt35_core *c, uint32_t addr, char *buf, size_t len);
 void spt35_get_stats(const spt35_core *c, spt35_stats *out);
 
+/* CP4Q_FMTB / CP16_FMTB (pack=19/24/25) sideband block-exponent accessors. */
+uint8_t spt35_get_fmtb_exp(const spt35_core *c, uint32_t addr);
+void    spt35_get_fmtb_exps(const spt35_core *c, uint32_t base_addr,
+                            size_t n_beats, uint32_t stride_bytes, uint8_t *out);
+void    spt35_set_fmtb_exp(spt35_core *c, uint32_t addr, uint8_t exp);
+void    spt35_set_fmtb_exps(spt35_core *c, uint32_t base_addr,
+                            size_t n_beats, uint32_t stride_bytes, const uint8_t *exps);
+void    spt35_clear_fmtb_exp(spt35_core *c);
+
 /* Full architectural snapshots (WR + SPR + ORAM + TRAM + PC + loop/repeat state).
  * Call spt35_save(c, NULL) to query byte size. */
 size_t spt35_save(const spt35_core *c, uint8_t *buf);

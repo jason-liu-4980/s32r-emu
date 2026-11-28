@@ -10,7 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SPT35_SNAP_MAGIC 0x53505435u /* "SPT5" */
+#define SPT35_SNAP_MAGIC   0x53505435u /* "SPT5" */
+#define SPT35_SNAP_VERSION 2u
 
 spt35_core *spt35_new(const s32r_bus *bus) {
     spt35_core *c = (spt35_core *)calloc(1, sizeof(spt35_core));
@@ -286,11 +287,13 @@ void spt35_get_stats(const spt35_core *c, spt35_stats *out) {
 
 typedef struct {
     uint32_t magic;
+    uint32_t version;
     uint32_t pc;
     uint32_t trap_pc;
     uint32_t spr_rej;
     int32_t  loop_sp;
     int32_t  sysram_be;
+    uint32_t n_fmtb;
     int64_t  vmt_sum;
     uint64_t wr[64];
     uint32_t hist_acc[64];
@@ -302,49 +305,92 @@ typedef struct {
     int32_t  tram_im[SPT35_TRAM_CELLS];
 } spt35_snap;
 
+typedef struct {
+    uint32_t addr;
+    uint8_t  exp;
+    uint8_t  pad[3];
+} spt35_snap_fmtb;
+
 size_t spt35_save(const spt35_core *c, uint8_t *buf) {
-    if (!buf)
-        return sizeof(spt35_snap);
     if (!c)
         return 0;
-    spt35_snap *s = (spt35_snap *)buf;
-    s->magic     = SPT35_SNAP_MAGIC;
-    s->pc        = c->pc;
-    s->trap_pc   = c->trap_pc;
-    s->spr_rej   = c->spr_rej;
-    s->loop_sp   = c->loop_sp;
-    s->sysram_be = c->sysram_be;
-    s->vmt_sum   = c->vmt_sum;
-    memcpy(s->wr,       c->wr,       sizeof(s->wr));
-    memcpy(s->hist_acc, c->hist_acc, sizeof(s->hist_acc));
-    memcpy(s->loops,    c->loops,    sizeof(s->loops));
-    s->rpt = c->rpt;
-    memcpy(s->oram_re,  c->oram_re,  sizeof(s->oram_re));
-    memcpy(s->oram_im,  c->oram_im,  sizeof(s->oram_im));
-    memcpy(s->tram_re,  c->tram_re,  sizeof(s->tram_re));
-    memcpy(s->tram_im,  c->tram_im,  sizeof(s->tram_im));
-    return sizeof(spt35_snap);
+    size_t total = sizeof(spt35_snap) + c->fmtb_len * sizeof(spt35_snap_fmtb);
+    if (!buf)
+        return total;
+
+    spt35_snap hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic     = SPT35_SNAP_MAGIC;
+    hdr.version   = SPT35_SNAP_VERSION;
+    hdr.pc        = c->pc;
+    hdr.trap_pc   = c->trap_pc;
+    hdr.spr_rej   = c->spr_rej;
+    hdr.loop_sp   = c->loop_sp;
+    hdr.sysram_be = c->sysram_be;
+    hdr.n_fmtb    = (uint32_t)c->fmtb_len;
+    hdr.vmt_sum   = c->vmt_sum;
+    memcpy(hdr.wr,       c->wr,       sizeof(hdr.wr));
+    memcpy(hdr.hist_acc, c->hist_acc, sizeof(hdr.hist_acc));
+    memcpy(hdr.loops,    c->loops,    sizeof(hdr.loops));
+    hdr.rpt = c->rpt;
+    memcpy(hdr.oram_re,  c->oram_re,  sizeof(hdr.oram_re));
+    memcpy(hdr.oram_im,  c->oram_im,  sizeof(hdr.oram_im));
+    memcpy(hdr.tram_re,  c->tram_re,  sizeof(hdr.tram_re));
+    memcpy(hdr.tram_im,  c->tram_im,  sizeof(hdr.tram_im));
+
+    uint8_t *p = buf;
+    memcpy(p, &hdr, sizeof(hdr));
+    p += sizeof(hdr);
+
+    if (c->fmtb_tab && c->fmtb_len > 0u) {
+        size_t written = 0u;
+        for (size_t i = 0; i < c->fmtb_cap && written < c->fmtb_len; i++) {
+            if (c->fmtb_tab[i].used) {
+                spt35_snap_fmtb ent = { c->fmtb_tab[i].addr, c->fmtb_tab[i].exp, { 0, 0, 0 } };
+                memcpy(p, &ent, sizeof(ent));
+                p += sizeof(ent);
+                written++;
+            }
+        }
+    }
+    return total;
 }
 
 int spt35_load(spt35_core *c, const uint8_t *buf, size_t len) {
     if (!c || !buf || len < sizeof(spt35_snap))
         return -1;
-    const spt35_snap *s = (const spt35_snap *)buf;
-    if (s->magic != SPT35_SNAP_MAGIC)
+    spt35_snap hdr;
+    memcpy(&hdr, buf, sizeof(hdr));
+    if (hdr.magic != SPT35_SNAP_MAGIC || hdr.version != SPT35_SNAP_VERSION)
         return -1;
-    c->pc        = s->pc;
-    c->trap_pc   = s->trap_pc;
-    c->spr_rej   = s->spr_rej;
-    c->loop_sp   = s->loop_sp;
-    c->sysram_be = s->sysram_be;
-    c->vmt_sum   = s->vmt_sum;
-    memcpy(c->wr,       s->wr,       sizeof(c->wr));
-    memcpy(c->hist_acc, s->hist_acc, sizeof(c->hist_acc));
-    memcpy(c->loops,    s->loops,    sizeof(c->loops));
-    c->rpt = s->rpt;
-    memcpy(c->oram_re,  s->oram_re,  sizeof(c->oram_re));
-    memcpy(c->oram_im,  s->oram_im,  sizeof(c->oram_im));
-    memcpy(c->tram_re,  s->tram_re,  sizeof(c->tram_re));
-    memcpy(c->tram_im,  s->tram_im,  sizeof(c->tram_im));
+    if ((size_t)hdr.n_fmtb > (len - sizeof(spt35_snap)) / sizeof(spt35_snap_fmtb))
+        return -1;
+
+    c->pc        = hdr.pc;
+    c->trap_pc   = hdr.trap_pc;
+    c->spr_rej   = hdr.spr_rej;
+    c->loop_sp   = hdr.loop_sp;
+    c->sysram_be = hdr.sysram_be;
+    c->vmt_sum   = hdr.vmt_sum;
+    memcpy(c->wr,       hdr.wr,       sizeof(c->wr));
+    memcpy(c->hist_acc, hdr.hist_acc, sizeof(c->hist_acc));
+    memcpy(c->loops,    hdr.loops,    sizeof(c->loops));
+    c->rpt = hdr.rpt;
+    memcpy(c->oram_re,  hdr.oram_re,  sizeof(c->oram_re));
+    memcpy(c->oram_im,  hdr.oram_im,  sizeof(c->oram_im));
+    memcpy(c->tram_re,  hdr.tram_re,  sizeof(c->tram_re));
+    memcpy(c->tram_im,  hdr.tram_im,  sizeof(c->tram_im));
+
+    spt35_clear_fmtb_exp(c);
+    if (hdr.n_fmtb > 0u) {
+        spt35_fmtb_reserve(c, (size_t)hdr.n_fmtb);
+        const uint8_t *p = buf + sizeof(hdr);
+        for (uint32_t i = 0; i < hdr.n_fmtb; i++) {
+            spt35_snap_fmtb ent;
+            memcpy(&ent, p, sizeof(ent));
+            p += sizeof(ent);
+            spt35_set_fmtb_exp(c, ent.addr, ent.exp);
+        }
+    }
     return 0;
 }
