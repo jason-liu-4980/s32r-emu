@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 kojimako.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip numpy
+
+      - name: Build native C11 libraries and CLI disassemblers
+        run: make -j4 ARCH_FLAGS=""
+
+      - name: Run self-contained unit, VM, disassembler, and Co-Sim tests
+        run: make test PYTHON=python
+
+      - name: Verify BYO-SDK suite skips cleanly when NXP_RSDK_DIR is unset
+        run: make rsdk-test PYTHON=python

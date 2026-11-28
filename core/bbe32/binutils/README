@@ -1,0 +1,19 @@
+Verbatim Xtensa BBE32EP + BBX ISA decoder files from NXP `gdb_bbe32`:
+
+- Repository: https://github.com/nxp-auto-tools/gdb_bbe32
+- Branch:     devel-bbe32_vfpu_gold_r1p3
+- Commit:     0217324dfe987b6332fdff81363c674010f7effe
+- Core cfg:   spt_bbe32_vfpu_gold_r1p3
+
+Verbatim upstream files:
+- xtensa-modules.c        (Tensilica Inc., MIT License)
+- xtensa-isa.c            (FSF GNU Binutils, GPL-3.0-or-later)
+- xtensa-isa.h            (FSF GNU Binutils, GPL-3.0-or-later)
+- xtensa-isa-internal.h   (FSF GNU Binutils, GPL-3.0-or-later)
+
+Local changes:
+- xtensa-isa.c: bounds-check `sreg->number >= 0` in `xtensa_isa_init()` so
+  unnumbered TIE user registers (`number == -1` in `xtensa-modules.c`) do not
+  underflow `sysreg_table[1]`.
+- Freestanding shims (sysdep.h, bfd.h, libbfd.h, ansidecl.h) allow
+  standalone C11 compilation without GNU autotools or libbfd.

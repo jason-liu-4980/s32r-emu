@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s32r-emu"
+version = "0.1.0"
+description = "Functional C11 emulator, assembler, and disassembler for NXP S32R radar accelerators (SPT 3.5 & ConnX BBE32EP/BBX)"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "kojimako" }]
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.22"]
+keywords = ["nxp", "s32r41", "s32r45", "spt", "bbe32", "xtensa", "radar", "dsp", "emulator"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Programming Language :: C",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Emulators",
+]
+
+[tool.setuptools.packages.find]
+where = ["python"]
