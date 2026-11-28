@@ -94,8 +94,10 @@ void     spt35_set_pc(spt35_core *c, uint32_t pc);
 uint32_t spt35_trap_pc(const spt35_core *c);
 uint64_t spt35_get_wr(const spt35_core *c, unsigned idx);
 void     spt35_set_wr(spt35_core *c, unsigned idx, uint64_t val48);
-uint32_t spt35_get_spr_rej(const spt35_core *c); /* SPR 0x1012 threshold counter */
+uint32_t spt35_get_spr_rej(const spt35_core *c); /* SPR 0x1012 threshold reject counter */
 void     spt35_set_spr_rej(spt35_core *c, uint32_t val);
+uint32_t spt35_get_spr_maxs_cnt(const spt35_core *c); /* SPR 0x1014 MAXS hit counter */
+void     spt35_set_spr_maxs_cnt(spt35_core *c, uint32_t val);
 
 /* Direct ORAM / TRAM 24-bit lane access (index 0..32767 / 0..8191). */
 void     spt35_oram_read(const spt35_core *c, uint32_t idx, int32_t *re, int32_t *im);
@@ -114,7 +116,7 @@ int  spt35_disasm_at(spt35_core *c, uint32_t addr, char *buf, size_t len);
 int  spt35_disasm_pspt_at(spt35_core *c, uint32_t addr, int symbolize, char *buf, size_t len);
 void spt35_get_stats(const spt35_core *c, spt35_stats *out);
 
-/* CP4Q_FMTB / CP16_FMTB (pack=19/24/25) sideband block-exponent accessors. */
+/* CP4Q_FMTB / CP16_FMTB (pack=19/24) sideband block-exponent accessors. */
 uint8_t spt35_get_fmtb_exp(const spt35_core *c, uint32_t addr);
 void    spt35_get_fmtb_exps(const spt35_core *c, uint32_t base_addr,
                             size_t n_beats, uint32_t stride_bytes, uint8_t *out);

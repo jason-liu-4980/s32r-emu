@@ -553,6 +553,192 @@ class TestSpt35Vm(unittest.TestCase):
         self.assertEqual(disasm_pspt_insn(exotic[:16], 0x1000), ".word128 0xfc00000000000000, 0xdeadbeefcafebabe")
         self.assertEqual(format_spt_addr(0x8000 + 3 * 0x1000 + 7 * 8 + 5), "OR_3_7_5")
 
+    def test_maxs_tag_bit23_and_spr_1014_hit_count(self):
+        """Verify MAXS .tag uses bit 23 (sign-extended 0xFF80xxxx), .tag_in reads bit 23, and SPR 0x1014 counts hits."""
+        src = """
+            set #100, WR_10
+            set #0xFFFFE9, WR_11   /* -23 in 24-bit signed */
+            /* 16-element array in OR_0_0_0: 2 strict local maxima above 100 at idx 3 (500) and idx 11 (800) */
+            maxs.lmth .real .no_preproc .in_24real .gt_thld .tag .16bits, 16, OR_0_0_0, OR_1_0_0, 1, 1, WR_10
+            get 0x1014, WR_1
+            cmp 0x1014, #2, WR_2
+            /* Arithmetic right-shift by 23 extracts -1 for tagged peaks and 0 for untagged */
+            vmt.shift_sq2s2 .real .no_rst .in_24real .op_off .no_sq2s1 WR_11 .no_sq2s3, 16, OR_1_0_0, OR_2_0_0, 1, 1
+            /* Feed .tag output into .tag_in threshold pass (thr = 600 -> keeps only idx 11) */
+            set #600, WR_12
+            maxs.th .real .no_preproc .tag_in .in_24real .gt_thld .idx .16bits, 16, OR_1_0_0, OR_3_0_0, 1, 1, WR_12
+            get 0x1014, WR_3
+            stop
+        """
+        with Spt35Vm() as vm:
+            arr = [10, 40, 80, 500, 90, 50, 120, 60, 20, 30, 70, 800, 110, 40, 20, 10]
+            # Note: idx 6 (120) is also a local max > 100, so 3 peaks total (idx 3, 6, 11)!
+            arr[6] = 60  # keep strictly 2 peaks: idx 3 (500) and idx 11 (800)
+            vm.oram_re[0:16] = arr
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # First maxs.lmth found 2 hits -> SPR 0x1014 == 2, EQ bit0 set
+            self.assertEqual(vm.get_wr(1), 2)
+            self.assertEqual(vm.get_wr(2) & 1, 1)
+            # Tagged outputs have bit 23 set (sign-extended 0xFF80xxxx -> negative int32)
+            for i in range(16):
+                got_u32 = int(vm.oram_re[0x1000 + i]) & 0xFFFFFFFF
+                if i in (3, 11):
+                    self.assertEqual(got_u32, 0xFF800000 | arr[i])
+                    self.assertEqual(int(vm.oram_re[0x2000 + i]), -1)
+                else:
+                    self.assertEqual(got_u32, arr[i])
+                    self.assertEqual(int(vm.oram_re[0x2000 + i]), 0)
+            # Second maxs.th (.tag_in, > 600) keeps only idx 11 -> SPR 0x1014 == 1
+            self.assertEqual(vm.get_wr(3), 1)
+            self.assertEqual(vm.spr_maxs_cnt, 1)
+            self.assertEqual(int(vm.oram_re[0x3000]), 11)
+            self.assertEqual(int(vm.oram_im[0x3000]), 800)
+
+    def test_col_inc_zero_broadcast_and_win_mca_stride(self):
+        """Verify col_inc==0 8-cell column broadcast in COPY/WIN and WIN mca_inc column stride + mca_mod."""
+        src = """
+            /* Broadcast 8-cell column TR_0_2_0 across 3 columns TR_0_3_0..TR_0_5_0 via si=0 */
+            copy.simple 24, TR_0_2_0, TR_0_3_0, 0, 1
+            /* Broadcast OR_0_0_0 (si=0) x TR_0_0_0 with mca_inc=16 columns (cols 0, 16, 32) */
+            win .cmplx .cmplx_win .caddr .nosft, 24, OR_0_0_0, OR_1_0_0, 0, 1, TR_0_0_0, .mod0, 16
+            /* WIN .mod2 wraps coefficient column modulo 2 columns (cols 0, 1, 0, 1) */
+            win .cmplx .real_win_real_tram .caddr .nosft, 32, OR_0_0_0, OR_2_0_0, 0, 1, TR_0_0_0, .mod2, 1
+            stop
+        """
+        with Spt35Vm() as vm:
+            # TR_0_2_0 (indices 16..23)
+            vm.tram_re[16:24] = [10, 20, 30, 40, 50, 60, 70, 80]
+            vm.tram_im[16:24] = [-1, -2, -3, -4, -5, -6, -7, -8]
+            # OR_0_0_0 (indices 0..7): constant (1000, 0)
+            vm.oram_re[0:8] = 1000
+            vm.oram_im[0:8] = 0
+            # TR cols 0, 1, 16, 32: Q15 gains 0.25, 0.5, -0.5, +0.75 (0x2000, 0x4000, -0x4000, 0x6000)
+            vm.tram_re[0:8] = 0x2000
+            vm.tram_re[8:16] = 0x4000
+            vm.tram_re[16 * 8 : 17 * 8] = -0x4000
+            vm.tram_re[32 * 8 : 33 * 8] = 0x6000
+
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # COPY broadcast check: TR cols 3, 4, 5 all match col 2
+            for col in (3, 4, 5):
+                self.assertEqual(vm.tram_re[col * 8 : (col + 1) * 8].tolist(), [10, 20, 30, 40, 50, 60, 70, 80])
+                self.assertEqual(vm.tram_im[col * 8 : (col + 1) * 8].tolist(), [-1, -2, -3, -4, -5, -6, -7, -8])
+            # WIN mca_inc=16 check: cols 0, 1, 2 of OR_1 = 250, -500, 750
+            self.assertTrue(np.all(vm.oram_re[0x1000 : 0x1008] == 250))
+            self.assertTrue(np.all(vm.oram_re[0x1008 : 0x1010] == -500))
+            self.assertTrue(np.all(vm.oram_re[0x1010 : 0x1018] == 750))
+            # WIN .mod2 check: cols 0, 1, 2, 3 of OR_2 = 250, 500, 250, 500
+            self.assertTrue(np.all(vm.oram_re[0x2000 : 0x2008] == 250))
+            self.assertTrue(np.all(vm.oram_re[0x2008 : 0x2010] == 500))
+            self.assertTrue(np.all(vm.oram_re[0x2010 : 0x2018] == 250))
+            self.assertTrue(np.all(vm.oram_re[0x2018 : 0x2020] == 500))
+
+    def test_add_sub_shift_left_by_one(self):
+        """Verify ADD .shift and SUB .shift left-shift the 24-bit result by 1 bit."""
+        src = """
+            set #0x000005000007, WR_1   /* im=5, re=7 */
+            add .shift .mod24 WR_1, WR_1, WR_2  /* (7+7)<<1=28, (5+5)<<1=20 */
+            add .noshift .mod24 WR_2, WR_2, WR_3 /* 56, 40 (= 8 * WR_1) */
+            set #0x00000A000010, WR_4   /* im=10, re=16 */
+            sub .shift .mod24 WR_4, WR_1, WR_5  /* (16-7)<<1=18, (10-5)<<1=10 */
+            stop
+        """
+        with Spt35Vm() as vm:
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            self.assertEqual(vm.get_wr(2), (20 << 24) | 28)
+            self.assertEqual(vm.get_wr(3), (40 << 24) | 56)
+            self.assertEqual(vm.get_wr(5), (10 << 24) | 18)
+
+    def test_copy_threshold_spr_1012_uniform_reject_counter(self):
+        """Verify SPR 0x1012 counts rejected (!hit) elements uniformly across gt, ge, and lt."""
+        src = """
+            set #100, WR_10
+            copy.threshold_gt .real .no_preproc .rst_wr, 8, OR_0_0_0, OR_1_0_0, 1, 1, WR_10
+            get 0x1012, WR_1
+            copy.threshold_ge .real .no_preproc .rst_wr, 8, OR_0_0_0, OR_2_0_0, 1, 1, WR_10
+            get 0x1012, WR_2
+            copy.threshold_lt .real .no_preproc .rst_wr, 8, OR_0_0_0, OR_3_0_0, 1, 1, WR_10
+            get 0x1012, WR_3
+            stop
+        """
+        with Spt35Vm() as vm:
+            # 3 values < 100, 2 values == 100, 3 values > 100
+            vm.oram_re[0:8] = [10, 50, 99, 100, 100, 101, 200, 300]
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # threshold_gt (>100): 3 hits, 5 rejected (<=100)
+            self.assertEqual(vm.get_wr(1), 5)
+            self.assertEqual(vm.oram_re[0x1000 : 0x1008].tolist(), [0, 0, 0, 0, 0, 101, 200, 300])
+            # threshold_ge (>=100): 5 hits, 3 rejected (<100)
+            self.assertEqual(vm.get_wr(2), 3)
+            self.assertEqual(vm.oram_re[0x2000 : 0x2008].tolist(), [0, 0, 0, 100, 100, 101, 200, 300])
+            # threshold_lt (<100): 3 hits, 5 rejected (>=100)
+            self.assertEqual(vm.get_wr(3), 5)
+            self.assertEqual(vm.spr_rej, 5)
+            self.assertEqual(vm.oram_re[0x3000 : 0x3008].tolist(), [10, 50, 99, 0, 0, 0, 0, 0])
+
+    def test_pdma_cp16_fmtc_16_complex_per_3_beats(self):
+        """Verify PDMA CP16_FMTC packs 16 complex cells into 3 beats (24 B) with strided SysRAM."""
+        src = """
+            .set SYS, 0x33C80000
+            /* 32 complex cells -> 2 groups x 3 beats (sys_cont=3, sys_skip=5 -> stride 64 B/group) */
+            pdma .signext .cp16_fmtc .opram2sysram .sync, 32, SYS, OR_0_0_0, 0, 1, 5, 3
+            /* 6 beats (2 groups x 3 beats) -> 32 complex cells in OR_1_0_0 */
+            pdma .signext .cp16_fmtc .sysram2opram .sync, 6,  SYS, OR_1_0_0, 0, 1, 5, 3
+            stop
+        """
+        with Spt35Vm(sysram_be=False) as vm:
+            # Fill guard bytes in skipped gap [SYS+24..SYS+64) with 0xAA to verify exact 24B writes
+            vm.bus.write(0x33C80000, b"\xAA" * 128)
+            re_in = np.array([((k % 7) - 3) * (100 if k < 16 else 4000) for k in range(32)], dtype=np.int32)
+            im_in = np.array([(((k + 2) % 7) - 3) * (100 if k < 16 else 4000) for k in range(32)], dtype=np.int32)
+            vm.oram_re[0:32] = re_in
+            vm.oram_im[0:32] = im_in
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            # Skipped SysRAM gap [24:64] and [88:128] must remain untouched
+            self.assertEqual(vm.bus.read(0x33C80000 + 24, 40), b"\xAA" * 40)
+            self.assertEqual(vm.bus.read(0x33C80000 + 88, 40), b"\xAA" * 40)
+            # Decoded 32 complex cells match within 5-bit BFP quantization tolerance (~7%)
+            for k in range(32):
+                self.assertLessEqual(abs(int(vm.oram_re[0x1000 + k]) - int(re_in[k])), abs(int(re_in[k])) // 12 + 2)
+                self.assertLessEqual(abs(int(vm.oram_im[0x1000 + k]) - int(im_in[k])), abs(int(im_in[k])) // 12 + 2)
+
+    def test_copy_trans_block_increments(self):
+        """Verify COPY.TRANS blk_src_inc / blk_dest_inc multi-tile column strides."""
+        # 2 tiles x 8x8 = 128 cells:
+        #   Source layout: 2 tiles stacked along columns (si=2, blk_src_inc=16 columns/tile -> tile0 cols 0,2..14, tile1 cols 16,18..30)
+        #   Dest layout:   interleaved columns across tiles (di=2, blk_dest_inc=1 column/tile -> tile0 cols 0,2..14, tile1 cols 1,3..15)
+        src = """
+            copy.trans 128, OR_0_0_0, OR_1_0_0, 2, 2, 16, 1
+            stop
+        """
+        with Spt35Vm() as vm:
+            for tile in range(2):
+                for r in range(8):
+                    col = tile * 16 + r * 2
+                    for c in range(8):
+                        vm.oram_re[col * 8 + c] = 1000 * tile + 10 * r + c
+                        vm.oram_im[col * 8 + c] = -(1000 * tile + 10 * r + c)
+            vm.load_pspt(src, base_va=0x0)
+            stop, _ = vm.run(0x0)
+            self.assertEqual(stop, Spt35Stop.OK)
+            for tile in range(2):
+                for c in range(8):
+                    dcol = tile * 1 + c * 2
+                    for r in range(8):
+                        expected = 1000 * tile + 10 * r + c
+                        self.assertEqual(int(vm.oram_re[0x1000 + dcol * 8 + r]), expected)
+                        self.assertEqual(int(vm.oram_im[0x1000 + dcol * 8 + r]), -expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

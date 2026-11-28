@@ -95,6 +95,9 @@ def _load_libspt35() -> ctypes.CDLL:
     lib.spt35_get_spr_rej.argtypes = [vp]
     lib.spt35_get_spr_rej.restype = u32
     lib.spt35_set_spr_rej.argtypes = [vp, u32]
+    lib.spt35_get_spr_maxs_cnt.argtypes = [vp]
+    lib.spt35_get_spr_maxs_cnt.restype = u32
+    lib.spt35_set_spr_maxs_cnt.argtypes = [vp, u32]
     lib.spt35_oram_re_ptr.argtypes = [vp]
     lib.spt35_oram_re_ptr.restype = i32p
     lib.spt35_oram_im_ptr.argtypes = [vp]
@@ -248,6 +251,10 @@ class Spt35Vm:
     @property
     def spr_rej(self) -> int:
         return int(self._lib.spt35_get_spr_rej(self._core))
+
+    @property
+    def spr_maxs_cnt(self) -> int:
+        return int(self._lib.spt35_get_spr_maxs_cnt(self._core))
 
     def reset(self, entry_pc: int = 0x0) -> None:
         self._lib.spt35_reset(self._core, entry_pc & 0xFFFFFFFF)

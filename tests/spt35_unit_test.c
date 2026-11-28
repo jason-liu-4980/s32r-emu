@@ -297,6 +297,46 @@ static void test_vmt_atan2_q20(void) {
     }
 }
 
+static void test_cp16_fmtc_and_spr_maxs_snapshot(void) {
+    /* 1) Synthetic CP16_FMTC 16-complex <-> 24-byte (3-beat) BFP codec */
+    int32_t in_re[16], in_im[16], out_re[16], out_im[16];
+    for (int i = 0; i < 16; i++) {
+        int32_t scale = (i < 4) ? 1 : ((i < 8) ? 64 : ((i < 12) ? 4096 : 65536));
+        in_re[i] = ((i & 1) ? -1 : 1) * ((i % 7) + 1) * scale;
+        in_im[i] = ((i & 2) ? -1 : 1) * (((i + 3) % 7) + 1) * scale;
+    }
+    uint8_t beats[24];
+    spt35_cp16_fmtc_encode(in_re, in_im, beats);
+    spt35_cp16_fmtc_decode(beats, out_re, out_im);
+    for (int i = 0; i < 16; i++) {
+        /* 5-bit signed mantissa -> <= 1/15 relative error (~7%) */
+        int32_t tol_r = abs(in_re[i]) / 12 + 2;
+        int32_t tol_i = abs(in_im[i]) / 12 + 2;
+        assert(abs(out_re[i] - in_re[i]) <= tol_r);
+        assert(abs(out_im[i] - in_im[i]) <= tol_i);
+    }
+    /* Exact 0 for all-zero 24-byte beat buffer */
+    memset(beats, 0, sizeof(beats));
+    spt35_cp16_fmtc_decode(beats, out_re, out_im);
+    for (int i = 0; i < 16; i++)
+        assert(out_re[i] == 0 && out_im[i] == 0);
+
+    /* 2) SPR 0x1014 (spr_maxs_cnt) accessor + snapshot persistence */
+    spt35_core *c = spt35_new(NULL);
+    assert(c != NULL);
+    spt35_set_spr_maxs_cnt(c, 42u);
+    assert(spt35_get_spr_maxs_cnt(c) == 42u);
+    size_t ssz = spt35_save(c, NULL);
+    uint8_t *snap = (uint8_t *)malloc(ssz);
+    assert(snap != NULL);
+    assert(spt35_save(c, snap) == ssz);
+    spt35_set_spr_maxs_cnt(c, 0u);
+    assert(spt35_load(c, snap, ssz) == 0);
+    assert(spt35_get_spr_maxs_cnt(c) == 42u);
+    free(snap);
+    spt35_free(c);
+}
+
 int main(void) {
     test_rha0_and_sat24();
     test_vmt_mag_and_sq1();
@@ -305,6 +345,7 @@ int main(void) {
     test_vm_lifecycle_hooks_and_snapshot();
     test_pspt_formatter_and_reserved_bits();
     test_fmtb_exp_api_rehash_and_snapshot();
+    test_cp16_fmtc_and_spr_maxs_snapshot();
     printf("spt35_unit_test: ALL PASS\n");
     return 0;
 }

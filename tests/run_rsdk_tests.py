@@ -839,7 +839,7 @@ class TestSpt35RsdkExtended(unittest.TestCase):
 
             out_u32 = np.frombuffer(vm.bus.read(other_base + 0x20000, 128 * 64 * 4), dtype=">u4").reshape(128, 64)
             mags = out_u32 & 0xFFFF
-            tags = (out_u32 >> 16) & 1
+            tags = ((out_u32 >> 16) == 0xFF80).astype(np.uint8)
             for p, b_tgt in enumerate(target_beams):
                 got_peak = int(np.argmax(mags[p]))
                 # 4-element ULA has wide mainlobe; exact steering vector peaks at b_tgt (within +-1 bin due to Q15/log2 quantization)

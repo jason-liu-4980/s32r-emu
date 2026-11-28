@@ -263,6 +263,7 @@ static int exec_win(spt35_core *c, const spt35_insn *in,
     uint32_t coef_addr= (uint32_t)spt35_bits(in, 63, 48);
     uint32_t si       = (uint32_t)spt35_bits(in, 47, 40);
     uint32_t di       = (uint32_t)spt35_bits(in, 39, 32);
+    unsigned mca_mod  = (unsigned)spt35_bits(in, 31, 28);
     uint32_t mca_inc  = (uint32_t)spt35_bits(in, 24, 16);
     unsigned mm       = (unsigned)spt35_bits(in, 9, 8);
     unsigned sh_code  = (unsigned)spt35_bits(in, 6, 4);
@@ -277,9 +278,6 @@ static int exec_win(spt35_core *c, const spt35_insn *in,
     src_addr  = (uint32_t)((int32_t)src_addr  + src_adj)  & 0xFFFFu;
     dst_addr  = (uint32_t)((int32_t)dst_addr  + dst_adj)  & 0xFFFFu;
     coef_addr = (uint32_t)((int32_t)coef_addr + coef_adj) & 0xFFFFu;
-    if (si == 0u) si = 1u;
-    if (di == 0u) di = 1u;
-    if (mca_inc == 0u) mca_inc = 1u;
 
     int32_t *s_re, *s_im, *d_re, *d_im;
     uint32_t s_off, s_cap, d_off, d_cap;
@@ -302,15 +300,19 @@ static int exec_win(spt35_core *c, const spt35_insn *in,
         const_im = spt35_sext((cv >> 24) & 0xFFFFFFULL, 24u);
     }
 
+    int64_t pre_scale = (int64_t)(1ULL << pre_sh);
     for (uint32_t i = 0; i < n; i++) {
         uint32_t sidx = spt35_vec_addr(s_off, i, si) & (s_cap - 1u);
         uint32_t didx = spt35_vec_addr(d_off, i, di) & (d_cap - 1u);
-        int64_t xr = ((int64_t)s_re[sidx]) << pre_sh;
-        int64_t xi = in_cmplx ? (((int64_t)s_im[sidx]) << pre_sh) : 0LL;
+        int64_t xr = (int64_t)s_re[sidx] * pre_scale;
+        int64_t xi = in_cmplx ? ((int64_t)s_im[sidx] * pre_scale) : 0LL;
 
         int64_t wr = const_re, wi = const_im;
         if (mm == 2u) {
-            uint32_t cidx = (c_off + i * mca_inc) & (c_cap - 1u);
+            uint32_t c_rel = (i >> 3) * (mca_inc << 3);
+            if (mca_mod > 0u && mca_mod < 12u)
+                c_rel &= (1u << (mca_mod + 3u)) - 1u;
+            uint32_t cidx = (c_off + c_rel + (i & 7u)) & (c_cap - 1u);
             wr = c_re[cidx];
             wi = c_im[cidx];
         }
@@ -439,8 +441,9 @@ static int exec_vmt(spt35_core *c, const spt35_insn *in,
         int sh = (int)spt35_sext(c->wr[extra & 0x3Fu] & 0x3FULL, 6u);
         for (uint32_t i = 0; i < n; i++) {
             if (sh >= 0) {
-                vr[i] = vr[i] << (unsigned)sh;
-                vi[i] = vi[i] << (unsigned)sh;
+                int64_t sc = (int64_t)(1ULL << (unsigned)sh);
+                vr[i] *= sc;
+                vi[i] *= sc;
             } else {
                 unsigned rsh = (unsigned)(-sh);
                 vr[i] = spt35_asr64(vr[i], rsh);
@@ -486,8 +489,9 @@ static int exec_vmt(spt35_core *c, const spt35_insn *in,
                 uint32_t idx2 = (v2_off + i) & (v2_cap - 1u);
                 int sh = (int)spt35_sext((uint64_t)(uint32_t)v2_re[idx2] & 0x3FULL, 6u);
                 if (sh >= 0) {
-                    vr[i] = vr[i] << (unsigned)sh;
-                    vi[i] = vi[i] << (unsigned)sh;
+                    int64_t sc = (int64_t)(1ULL << (unsigned)sh);
+                    vr[i] *= sc;
+                    vi[i] *= sc;
                 } else {
                     unsigned rsh = (unsigned)(-sh);
                     vr[i] = spt35_asr64(vr[i], rsh);
@@ -590,8 +594,9 @@ static int exec_scp_fir(spt35_core *c, const spt35_insn *in, int is_fir,
             for (uint32_t t = 0; t < taps; t++) {
                 uint32_t sidx = spt35_vec_addr(s_off, o * taps + t, si) & (s_cap - 1u);
                 uint32_t cidx = (c_off + t) & (c_cap - 1u);
-                int64_t xr = ((int64_t)s_re[sidx]) << pre_sh;
-                int64_t xi = in_cmplx ? (((int64_t)s_im[sidx]) << pre_sh) : 0LL;
+                int64_t pre_scale = (int64_t)(1ULL << pre_sh);
+                int64_t xr = (int64_t)s_re[sidx] * pre_scale;
+                int64_t xi = in_cmplx ? ((int64_t)s_im[sidx] * pre_scale) : 0LL;
                 int64_t wr = (cmode == 2u) ? (int64_t)c_im[cidx] : (int64_t)c_re[cidx];
                 int64_t wi = (cmode == 0u) ? (int64_t)c_im[cidx] : 0LL;
                 int64_t pr, pi;
@@ -619,8 +624,9 @@ static int exec_scp_fir(spt35_core *c, const spt35_insn *in, int is_fir,
                 if (o + t >= n) break;
                 uint32_t sidx = spt35_vec_addr(s_off, o + t, si) & (s_cap - 1u);
                 uint32_t cidx = (c_off + t) & (c_cap - 1u);
-                int64_t xr = ((int64_t)s_re[sidx]) << pre_sh;
-                int64_t xi = in_cmplx ? (((int64_t)s_im[sidx]) << pre_sh) : 0LL;
+                int64_t pre_scale = (int64_t)(1ULL << pre_sh);
+                int64_t xr = (int64_t)s_re[sidx] * pre_scale;
+                int64_t xi = in_cmplx ? ((int64_t)s_im[sidx] * pre_scale) : 0LL;
                 int64_t wr = (cmode == 2u) ? (int64_t)c_im[cidx] : (int64_t)c_re[cidx];
                 int64_t wi = (cmode == 0u) ? (int64_t)c_im[cidx] : 0LL;
                 int64_t pr, pi;
@@ -747,7 +753,7 @@ static int exec_maxs(spt35_core *c, const spt35_insn *in,
         int32_t raw = packed_real ? ((i & 1u) ? s_im[sidx] : s_re[sidx])
                     : ((in_pack == 1u) ? s_im[sidx] : s_re[sidx]);
         if (in_tag) {
-            tags[i] = (uint8_t)((raw >> 16) & 1);
+            tags[i] = (uint8_t)(((uint32_t)raw >> 23) & 1u);
             vals[i] = raw & 0xFFFF;
         } else {
             tags[i] = 1u;
@@ -759,6 +765,7 @@ static int exec_maxs(spt35_core *c, const spt35_insn *in,
 
     if (mode == 0u) {
         /* Global maximum -> dst cell (re=max_val, im=max_idx) */
+        c->spr_maxs_cnt = (n > 0u) ? 1u : 0u;
         uint32_t best_i = 0;
         int32_t  best_v = n ? vals[0] : 0;
         for (uint32_t i = 1; i < n; i++) {
@@ -798,6 +805,7 @@ static int exec_maxs(spt35_core *c, const spt35_insn *in,
     uint8_t *hit = (uint8_t *)calloc((size_t)(n ? n : 1u), 1u);
     if (!hit) { free(vals); free(tags); return -1; }
 
+    uint32_t hit_cnt = 0u;
     for (uint32_t i = 0; i < n; i++) {
         int32_t cv = vals[i];
         int ok = tags[i] ? 1 : 0;
@@ -813,7 +821,9 @@ static int exec_maxs(spt35_core *c, const spt35_insn *in,
                 ok = 0;
         }
         hit[i] = (uint8_t)ok;
+        if (ok) hit_cnt++;
     }
+    c->spr_maxs_cnt = hit_cnt;
 
     int32_t *d_re, *d_im;
     uint32_t d_off, d_cap;
@@ -823,17 +833,20 @@ static int exec_maxs(spt35_core *c, const spt35_insn *in,
     }
 
     if (out_mode == 1u) {
-        /* .tag output: value in bits [15:0], peak tag in bit 16 */
+        /* .tag output: value in bits [15:0], peak tag in bit 23 (sign-extended 0xFF80xxxx) */
         if (packed_real) {
             for (uint32_t i = 0; i + 1u < n; i += 2u) {
                 uint32_t didx = spt35_vec_addr(d_off, i >> 1, di) & (d_cap - 1u);
-                d_re[didx] = (vals[i]      & 0xFFFF) | (hit[i]      ? (1 << 16) : 0);
-                d_im[didx] = (vals[i + 1u] & 0xFFFF) | (hit[i + 1u] ? (1 << 16) : 0);
+                uint64_t r0 = (uint64_t)(vals[i]      & 0xFFFF) | (hit[i]      ? (1ULL << 23) : 0ULL);
+                uint64_t r1 = (uint64_t)(vals[i + 1u] & 0xFFFF) | (hit[i + 1u] ? (1ULL << 23) : 0ULL);
+                d_re[didx] = (int32_t)spt35_sext(r0, 24u);
+                d_im[didx] = (int32_t)spt35_sext(r1, 24u);
             }
         } else {
             for (uint32_t i = 0; i < n; i++) {
                 uint32_t didx = spt35_vec_addr(d_off, i, di) & (d_cap - 1u);
-                d_re[didx] = (vals[i] & 0xFFFF) | (hit[i] ? (1 << 16) : 0);
+                uint64_t r0 = (uint64_t)(vals[i] & 0xFFFF) | (hit[i] ? (1ULL << 23) : 0ULL);
+                d_re[didx] = (int32_t)spt35_sext(r0, 24u);
                 d_im[didx] = 0;
             }
         }
@@ -1049,8 +1062,8 @@ int spt35_exec_one(spt35_core *c, const spt35_insn *in, uint32_t *next_pc,
             oim = (lim - rim) & 0xFFFFFFu;
         }
         if (sh) {
-            ore = (uint32_t)spt35_asr64(spt35_sext(ore, 24u), 1u) & 0xFFFFFFu;
-            oim = (uint32_t)spt35_asr64(spt35_sext(oim, 24u), 1u) & 0xFFFFFFu;
+            ore = (ore << 1) & 0xFFFFFFu;
+            oim = (oim << 1) & 0xFFFFFFu;
         }
         if (mod > 0u && mod < 24u) {
             uint32_t mm = (1u << mod) - 1u;

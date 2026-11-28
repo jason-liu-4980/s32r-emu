@@ -130,8 +130,8 @@ int32_t spt35_vmt_atan2_q20(int32_t re, int32_t im, unsigned iters) {
     }
 
     /* Upscale by 2^20 in int64_t so small integer inputs retain full 24-iter precision */
-    x <<= 20;
-    y <<= 20;
+    x *= (int64_t)(1ULL << 20);
+    y *= (int64_t)(1ULL << 20);
 
     for (unsigned k = 0u; k < iters && y != 0; k++) {
         int64_t dx = spt35_asr64(y, k);
@@ -451,5 +451,58 @@ void spt35_cp4q_fmtb_decode(const uint8_t in_beat[8], uint8_t blk_exp,
         if (hi >= 8) hi -= 16;
         out_re8[i] = spt35_sat24((int64_t)lo * scale);
         out_im8[i] = spt35_sat24((int64_t)hi * scale);
+    }
+}
+
+void spt35_cp16_fmtc_encode(const int32_t re16[16], const int32_t im16[16],
+                            uint8_t out_beats[24]) {
+    /* 4 sub-blocks x 6 bytes (48 bits) = 24 bytes (3 x 64-bit beats).
+     * Each 48-bit sub-block holds 4 complex cells:
+     *   bits [44:40]: 5-bit shared unsigned block exponent (0..19)
+     *   bits [39:0] : 4 x (5-bit signed im at k*10+5, 5-bit signed re at k*10). */
+    for (int s = 0; s < 4; s++) {
+        int64_t max_abs = 0;
+        for (int k = 0; k < 4; k++) {
+            int64_t ar = i64_abs((int64_t)re16[s * 4 + k]);
+            int64_t ai = i64_abs((int64_t)im16[s * 4 + k]);
+            if (ar > max_abs) max_abs = ar;
+            if (ai > max_abs) max_abs = ai;
+        }
+        unsigned exp = 0u;
+        while (exp < 19u && spt35_rha0(max_abs, exp) > 15LL)
+            exp++;
+        uint64_t w48 = ((uint64_t)exp) << 40;
+        for (int k = 0; k < 4; k++) {
+            int64_t qr = exp ? spt35_rha0((int64_t)re16[s * 4 + k], exp) : (int64_t)re16[s * 4 + k];
+            int64_t qi = exp ? spt35_rha0((int64_t)im16[s * 4 + k], exp) : (int64_t)im16[s * 4 + k];
+            if (qr >  15) qr =  15;
+            if (qr < -16) qr = -16;
+            if (qi >  15) qi =  15;
+            if (qi < -16) qi = -16;
+            w48 |= ((uint64_t)((uint32_t)qr & 0x1Fu)) << (unsigned)(k * 10);
+            w48 |= ((uint64_t)((uint32_t)qi & 0x1Fu)) << (unsigned)(k * 10 + 5);
+        }
+        for (int b = 0; b < 6; b++)
+            out_beats[s * 6 + b] = (uint8_t)((w48 >> (unsigned)(b * 8)) & 0xFFu);
+    }
+}
+
+void spt35_cp16_fmtc_decode(const uint8_t in_beats[24],
+                            int32_t out_re16[16], int32_t out_im16[16]) {
+    for (int s = 0; s < 4; s++) {
+        uint64_t w48 = 0;
+        for (int b = 0; b < 6; b++)
+            w48 |= ((uint64_t)in_beats[s * 6 + b]) << (unsigned)(b * 8);
+        unsigned exp = (unsigned)((w48 >> 40) & 0x1Fu);
+        if (exp > 20u) exp = 20u;
+        int64_t scale = 1LL << exp;
+        for (int k = 0; k < 4; k++) {
+            int32_t qr = (int32_t)((w48 >> (unsigned)(k * 10)) & 0x1Fu);
+            int32_t qi = (int32_t)((w48 >> (unsigned)(k * 10 + 5)) & 0x1Fu);
+            if (qr >= 16) qr -= 32;
+            if (qi >= 16) qi -= 32;
+            out_re16[s * 4 + k] = spt35_sat24((int64_t)qr * scale);
+            out_im16[s * 4 + k] = spt35_sat24((int64_t)qi * scale);
+        }
     }
 }

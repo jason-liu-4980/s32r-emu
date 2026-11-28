@@ -88,6 +88,16 @@ void spt35_cp4q_fmtb_encode(const int32_t re8[8], const int32_t im8[8],
 void spt35_cp4q_fmtb_decode(const uint8_t in_beat[8], uint8_t blk_exp,
                             int32_t out_re8[8], int32_t out_im8[8]);
 
+/* CP16_FMTC (pack=25) 16-complex <-> 3 x 64-bit beat (24 B) self-contained BFP codec.
+ * Note: The 16-complex-per-3-beat (192-bit) SysRAM geometry matches S32R41 silicon;
+ * the internal bit packing uses 4 x 48-bit sub-blocks (4 complex cells each:
+ * 5-bit shared unsigned exponent + 8 x 5-bit signed mantissas) for self-contained
+ * round-trip fidelity without sideband exponent storage. */
+void spt35_cp16_fmtc_encode(const int32_t re16[16], const int32_t im16[16],
+                            uint8_t out_beats[24]);
+void spt35_cp16_fmtc_decode(const uint8_t in_beats[24],
+                            int32_t out_re16[16], int32_t out_im16[16]);
+
 #ifdef __cplusplus
 }
 #endif

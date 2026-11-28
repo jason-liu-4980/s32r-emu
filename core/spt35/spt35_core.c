@@ -12,7 +12,7 @@
 #include <string.h>
 
 #define SPT35_SNAP_MAGIC   0x53505435u /* "SPT5" */
-#define SPT35_SNAP_VERSION 3u
+#define SPT35_SNAP_VERSION 4u
 
 spt35_core *spt35_new(const s32r_bus *bus) {
     spt35_core *c = (spt35_core *)calloc(1, sizeof(spt35_core));
@@ -229,6 +229,8 @@ void spt35_set_wr(spt35_core *c, unsigned idx, uint64_t val48) {
 
 uint32_t spt35_get_spr_rej(const spt35_core *c) { return c ? c->spr_rej : 0u; }
 void     spt35_set_spr_rej(spt35_core *c, uint32_t val) { if (c) c->spr_rej = val; }
+uint32_t spt35_get_spr_maxs_cnt(const spt35_core *c) { return c ? c->spr_maxs_cnt : 0u; }
+void     spt35_set_spr_maxs_cnt(spt35_core *c, uint32_t val) { if (c) c->spr_maxs_cnt = val; }
 
 void spt35_oram_read(const spt35_core *c, uint32_t idx, int32_t *re, int32_t *im) {
     if (!c) return;
@@ -311,6 +313,7 @@ typedef struct {
     uint32_t pc;
     uint32_t trap_pc;
     uint32_t spr_rej;
+    uint32_t spr_maxs_cnt;
     int32_t  loop_sp;
     int32_t  sysram_be;
     uint32_t active_thread;
@@ -344,8 +347,9 @@ size_t spt35_save(const spt35_core *c, uint8_t *buf) {
     hdr.magic     = SPT35_SNAP_MAGIC;
     hdr.version   = SPT35_SNAP_VERSION;
     hdr.pc        = c->pc;
-    hdr.trap_pc   = c->trap_pc;
-    hdr.spr_rej   = c->spr_rej;
+    hdr.trap_pc      = c->trap_pc;
+    hdr.spr_rej      = c->spr_rej;
+    hdr.spr_maxs_cnt = c->spr_maxs_cnt;
     hdr.loop_sp       = c->loop_sp;
     hdr.sysram_be     = c->sysram_be;
     hdr.active_thread = (uint32_t)c->active_thread;
@@ -389,8 +393,9 @@ int spt35_load(spt35_core *c, const uint8_t *buf, size_t len) {
         return -1;
 
     c->pc        = hdr.pc;
-    c->trap_pc   = hdr.trap_pc;
-    c->spr_rej   = hdr.spr_rej;
+    c->trap_pc      = hdr.trap_pc;
+    c->spr_rej      = hdr.spr_rej;
+    c->spr_maxs_cnt = hdr.spr_maxs_cnt;
     c->loop_sp       = hdr.loop_sp;
     c->sysram_be     = hdr.sysram_be;
     c->active_thread = (uint8_t)hdr.active_thread;

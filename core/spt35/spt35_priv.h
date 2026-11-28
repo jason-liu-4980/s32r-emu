@@ -72,7 +72,8 @@ struct spt35_core {
     uint32_t pc;
     uint32_t trap_pc;
     uint64_t wr[64];
-    uint32_t spr_rej; /* SPR 0x1012 threshold reject/hit counter */
+    uint32_t spr_rej;      /* SPR 0x1012 copy.threshold_* rejection counter (!hit) */
+    uint32_t spr_maxs_cnt; /* SPR 0x1014 MAXS hit counter */
     uint32_t hist_acc[64];
     int64_t  vmt_sum;
 
